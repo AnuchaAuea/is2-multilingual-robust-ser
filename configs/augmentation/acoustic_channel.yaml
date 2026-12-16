@@ -1,0 +1,23 @@
+augmentation:
+  noise:
+    enabled: true
+    noise_dir: data/noise_and_rir/noise
+    snr_db: [0, 5, 10, 15, 20]
+  reverb:
+    enabled: true
+    rir_dir: data/noise_and_rir/rir
+  telephony:
+    enabled: true
+    target_sample_rate: 8000
+    bandpass_hz: [300, 3400]
+    codecs:
+      - g711_ulaw
+      - amr_nb
+
+eval_conditions:
+  - clean
+  - noise_20db
+  - noise_10db
+  - noise_0db
+  - reverb
+  - telephony_8k

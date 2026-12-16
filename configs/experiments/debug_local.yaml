@@ -1,0 +1,28 @@
+defaults:
+  - ../base.yaml
+  - ../data/multilingual_template.yaml
+  - ../augmentation/acoustic_channel.yaml
+
+experiment:
+  name: debug_local
+  family: debug
+
+runtime:
+  device: auto
+
+model:
+  family: baseline
+  backbone: facebook/wav2vec2-base
+
+training:
+  epochs: 1
+  batch_size: 2
+  max_samples: 16
+  lr: 1.0e-4
+  mixed_precision: "no"
+
+tracking:
+  backend: none
+
+hub:
+  push_best_only: false

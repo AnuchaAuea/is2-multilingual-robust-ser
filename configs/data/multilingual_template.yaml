@@ -1,0 +1,18 @@
+data:
+  manifest_dir: data/manifests
+  speaker_disjoint: true
+  splits:
+    - train
+    - val
+    - test
+  corpora: []
+  # Example entry when corpora are finalized:
+  # - name: iemocap
+  #   language: en
+  #   raw_dir: data/raw/iemocap
+  #   label_map:
+  #     neu: neutral
+  #     hap: happy
+  #     exc: happy
+  #     sad: sad
+  #     ang: angry

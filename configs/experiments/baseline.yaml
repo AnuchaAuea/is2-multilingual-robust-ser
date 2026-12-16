@@ -1,0 +1,21 @@
+defaults:
+  - ../base.yaml
+  - ../data/multilingual_template.yaml
+  - ../augmentation/acoustic_channel.yaml
+
+experiment:
+  name: baseline_ssl
+  family: baseline
+
+runtime:
+  device: cuda
+
+model:
+  family: baseline
+  backbone: facebook/wav2vec2-xls-r-300m
+
+training:
+  epochs: 20
+  batch_size: 16
+  lr: 3.0e-5
+  mixed_precision: bf16

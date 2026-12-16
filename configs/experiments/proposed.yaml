@@ -1,0 +1,21 @@
+defaults:
+  - ../base.yaml
+  - ../data/multilingual_template.yaml
+  - ../augmentation/acoustic_channel.yaml
+
+experiment:
+  name: proposed_robust_ser
+  family: proposed
+
+runtime:
+  device: cuda
+
+model:
+  family: proposed
+  backbone: facebook/wav2vec2-xls-r-300m
+
+training:
+  epochs: 25
+  batch_size: 16
+  lr: 3.0e-5
+  mixed_precision: bf16

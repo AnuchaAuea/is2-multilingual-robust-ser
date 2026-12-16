@@ -1,0 +1,36 @@
+project:
+  name: is2-multilingual-ser
+  seed: 42
+
+audio:
+  sample_rate: 16000
+  mono: true
+  max_duration_sec: 10.0
+
+labels:
+  - neutral
+  - happy
+  - sad
+  - angry
+
+evaluation:
+  metrics:
+    - uar
+    - macro_f1
+    - wa
+  group_by:
+    - language
+    - condition
+
+tracking:
+  backend: trackio
+  project: is2-multilingual-ser
+  space_id: ${SER_TRACKIO_SPACE_ID}
+  private: true
+
+hub:
+  namespace: ${HF_NAMESPACE}
+  dataset_repo: ""
+  model_repo: ""
+  private: true
+  push_best_only: true
