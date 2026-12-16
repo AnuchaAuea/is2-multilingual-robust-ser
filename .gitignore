@@ -1,0 +1,86 @@
+# Python & virtual environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Audio & dataset artifacts (keep READMEs and .gitkeep)
+*.wav
+*.flac
+*.mp3
+*.ogg
+*.m4a
+*.opus
+*.npy
+*.npz
+*.parquet
+data/raw/*
+!data/raw/.gitkeep
+data/noise_and_rir/*
+!data/noise_and_rir/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/eval_corrupted/*
+!data/eval_corrupted/.gitkeep
+data/manifests/*
+!data/manifests/.gitkeep
+
+# Model checkpoints & experiment tracking databases
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+*.onnx
+experiments/baselines/*
+!experiments/baselines/.gitkeep
+experiments/proposed/*
+!experiments/proposed/.gitkeep
+experiments/ablations/*
+!experiments/ablations/.gitkeep
+mlruns/
+mlartifacts/
+.trackio/
+*.db
+*.sqlite
+*.sqlite3
+wandb/
+
+# Notebooks checkpoints
+.ipynb_checkpoints/
+
+# Thesis build & temporary artifacts (LaTeX / Office)
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+~$*.docx
+~$*.pptx
+~$*.xlsx
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
