@@ -45,7 +45,10 @@ def _load_recursive(config_path: Path, active_stack: set[Path]) -> dict[str, Any
         raise FileNotFoundError(f"Config file not found: {resolved}")
 
     with resolved.open("r", encoding="utf-8") as fh:
-        raw = yaml.safe_load(fh)
+        try:
+            raw = yaml.safe_load(fh)
+        except yaml.YAMLError as exc:
+            raise ValueError(f"Invalid YAML syntax in {resolved}: {exc}") from exc
 
     if raw is None:
         raw = {}

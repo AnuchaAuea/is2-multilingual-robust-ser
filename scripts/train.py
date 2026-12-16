@@ -27,13 +27,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         cfg = load_config(args.config)
-        run_name = str(cfg.get("experiment", {}).get("name", "unnamed_run"))
-        create_tracker(cfg.get("tracking", {}), run_name=run_name)
+        experiment_cfg = cfg.get("experiment") or {}
+        run_name = str(experiment_cfg.get("name") or "unnamed_run")
+        create_tracker(cfg.get("tracking"), run_name=run_name)
     except (FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    seed = int(cfg.get("project", {}).get("seed", 42))
+    project_cfg = cfg.get("project") or {}
+    seed = int(project_cfg.get("seed", 42))
     set_seed(seed)
 
     if args.dry_run:

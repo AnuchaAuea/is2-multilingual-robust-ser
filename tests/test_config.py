@@ -62,6 +62,14 @@ def test_load_config_non_mapping_root_raises(tmp_path: Path) -> None:
         load_config(list_cfg)
 
 
+def test_load_config_invalid_yaml_syntax_raises_value_error(tmp_path: Path) -> None:
+    bad_cfg = tmp_path / "broken.yaml"
+    bad_cfg.write_text("project:\n  seed: [1, 2\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid YAML"):
+        load_config(bad_cfg)
+
+
 def test_load_config_env_expansion(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SER_TRACKIO_SPACE_ID", "user/space")
     monkeypatch.delenv("HF_NAMESPACE", raising=False)

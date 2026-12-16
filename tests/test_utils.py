@@ -104,6 +104,40 @@ def test_trackio_tracker_ignores_unexpanded_space_id(monkeypatch: pytest.MonkeyP
     assert calls["private"] is True
 
 
+def test_trackio_tracker_private_none_defaults_true(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, Any] = {}
+    fake_trackio = types.ModuleType("trackio")
+    fake_trackio.init = lambda **kwargs: calls.update(kwargs)  # type: ignore[attr-defined]
+    fake_trackio.finish = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "trackio", fake_trackio)
+
+    tracker = create_tracker(
+        {"backend": "trackio", "project": "is2", "space_id": "me/s", "private": None},
+    )
+    tracker.start({"seed": 42})
+    tracker.finish()
+
+    assert calls["private"] is True
+
+
+def test_trackio_tracker_ignores_partial_unexpanded_space_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: dict[str, Any] = {}
+    fake_trackio = types.ModuleType("trackio")
+    fake_trackio.init = lambda **kwargs: calls.update(kwargs)  # type: ignore[attr-defined]
+    fake_trackio.finish = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "trackio", fake_trackio)
+
+    tracker = create_tracker(
+        {"backend": "trackio", "project": "is2", "space_id": "${HF_NAMESPACE}/is2-trackio"},
+    )
+    tracker.start({"seed": 42})
+    tracker.finish()
+
+    assert calls["space_id"] is None
+
+
 def test_trackio_tracker_missing_dependency_raises_helpful_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

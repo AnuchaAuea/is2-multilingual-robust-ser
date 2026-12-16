@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from types import TracebackType
 from typing import Any
+
+_UNEXPANDED_ENV_PATTERN = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
 
 
 class ExperimentTracker(ABC):
@@ -76,7 +79,7 @@ class TrackioTracker(ExperimentTracker):
         if not isinstance(raw_space_id, str):
             return None
         cleaned = raw_space_id.strip()
-        if not cleaned or (cleaned.startswith("${") and cleaned.endswith("}")):
+        if not cleaned or _UNEXPANDED_ENV_PATTERN.search(cleaned):
             return None
         return cleaned
 
@@ -92,7 +95,8 @@ class TrackioTracker(ExperimentTracker):
         self._trackio = trackio
         project = str(self._cfg.get("project", "is2-multilingual-ser"))
         space_id = self._normalize_space_id(self._cfg.get("space_id"))
-        private = bool(self._cfg.get("private", True))
+        raw_private = self._cfg.get("private")
+        private = True if raw_private is None else bool(raw_private)
 
         init_kwargs: dict[str, Any] = {
             "project": project,
@@ -130,15 +134,16 @@ class TrackioTracker(ExperimentTracker):
 
 
 def create_tracker(
-    tracking_cfg: dict[str, Any],
+    tracking_cfg: dict[str, Any] | None,
     run_name: str | None = None,
 ) -> ExperimentTracker:
     """Create an ExperimentTracker from the ``tracking`` config section."""
-    backend = str(tracking_cfg.get("backend", "none")).lower()
+    cfg = tracking_cfg or {}
+    backend = str(cfg.get("backend") or "none").lower()
     if backend == "none":
         return NoOpTracker(run_name=run_name)
     if backend == "trackio":
-        return TrackioTracker(tracking_cfg=tracking_cfg, run_name=run_name)
+        return TrackioTracker(tracking_cfg=cfg, run_name=run_name)
     raise ValueError(
         f"Unsupported tracking backend {backend!r}. Expected one of: 'trackio', 'none'."
     )

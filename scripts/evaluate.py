@@ -38,7 +38,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    seed = int(cfg.get("project", {}).get("seed", 42))
+    project_cfg = cfg.get("project") or {}
+    seed = int(project_cfg.get("seed", 42))
     set_seed(seed)
 
     if args.dry_run:
