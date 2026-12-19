@@ -68,7 +68,7 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
     try:
         import torch
         import torch.nn as nn
-        from transformers import AutoModel
+        from transformers import AutoConfig, AutoModel
     except ImportError as exc:
         raise ImportError(
             "Building MultiTaskSERModel requires `torch` and `transformers`. "
@@ -81,7 +81,13 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
         def __init__(self, model_cfg: MultiTaskSERConfig) -> None:
             super().__init__()
             self.cfg = model_cfg
-            self.backbone = AutoModel.from_pretrained(model_cfg.backbone)
+            self._backbone_trainable = True
+
+            hf_cfg = AutoConfig.from_pretrained(model_cfg.backbone)
+            # Disable stochastic layerdrop so hidden_states count stays fixed for weighted sum.
+            if hasattr(hf_cfg, "layerdrop"):
+                hf_cfg.layerdrop = 0.0
+            self.backbone = AutoModel.from_pretrained(model_cfg.backbone, config=hf_cfg)
 
             if model_cfg.freeze_feature_encoder and hasattr(
                 self.backbone, "freeze_feature_encoder"
@@ -120,11 +126,21 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
 
         def set_backbone_trainable(self, trainable: bool) -> None:
             """Toggle Transformer backbone gradients while honoring ``freeze_feature_encoder``."""
+            self._backbone_trainable = bool(trainable)
             for param in self.backbone.parameters():
                 param.requires_grad = trainable
-            if trainable and self.cfg.freeze_feature_encoder:
-                if hasattr(self.backbone, "freeze_feature_encoder"):
+            if trainable:
+                if self.cfg.freeze_feature_encoder and hasattr(
+                    self.backbone, "freeze_feature_encoder"
+                ):
                     self.backbone.freeze_feature_encoder()
+                if self.cfg.gradient_checkpointing and hasattr(
+                    self.backbone, "gradient_checkpointing_enable"
+                ):
+                    self.backbone.gradient_checkpointing_enable()
+            else:
+                if hasattr(self.backbone, "gradient_checkpointing_disable"):
+                    self.backbone.gradient_checkpointing_disable()
 
         def get_parameter_groups(
             self,
@@ -191,17 +207,25 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
             input_values: Any,
             attention_mask: Any | None = None,
         ) -> dict[str, Any]:
-            outputs = self.backbone(
-                input_values=input_values,
-                attention_mask=attention_mask,
-                output_hidden_states=self.layer_weights is not None,
-            )
+            use_no_grad = not self._backbone_trainable
+            ctx = torch.no_grad() if use_no_grad else torch.enable_grad()
+            with ctx:
+                outputs = self.backbone(
+                    input_values=input_values,
+                    attention_mask=attention_mask,
+                    output_hidden_states=self.layer_weights is not None,
+                )
             if self.layer_weights is not None and outputs.hidden_states is not None:
                 stacked = torch.stack(outputs.hidden_states, dim=0)  # (L, B, T, H)
-                norm_w = torch.softmax(self.layer_weights, dim=0).view(-1, 1, 1, 1)
+                if use_no_grad:
+                    stacked = stacked.detach()
+                weights = self.layer_weights[: stacked.shape[0]]
+                norm_w = torch.softmax(weights, dim=0).view(-1, 1, 1, 1)
                 hidden = (stacked * norm_w).sum(dim=0)
             else:
                 hidden = outputs.last_hidden_state
+                if use_no_grad:
+                    hidden = hidden.detach()
 
             embedding = self._masked_stats_pool(hidden, attention_mask)
             return {
