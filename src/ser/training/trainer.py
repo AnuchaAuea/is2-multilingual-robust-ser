@@ -147,8 +147,15 @@ class MultiTaskTrainer:
         )
 
         if self.max_samples is not None and self.max_samples > 0:
-            train_ds = Subset(train_ds, list(range(min(len(train_ds), self.max_samples))))
-            val_ds = Subset(val_ds, list(range(min(len(val_ds), self.max_samples))))
+            train_indices = list(range(min(len(train_ds), self.max_samples)))
+            val_indices = list(range(min(len(val_ds), self.max_samples)))
+            train_ds.preload_hf_datasets(train_indices)
+            val_ds.preload_hf_datasets(val_indices)
+            train_ds = Subset(train_ds, train_indices)
+            val_ds = Subset(val_ds, val_indices)
+        else:
+            train_ds.preload_hf_datasets()
+            val_ds.preload_hf_datasets()
 
         batch_size = int(train_cfg.get("batch_size", 4))
         num_workers = int(train_cfg.get("num_workers", 2))

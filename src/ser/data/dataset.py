@@ -7,12 +7,15 @@ and DSP unit tests stay lightweight on Mac M4 without requiring PyTorch locally.
 from __future__ import annotations
 
 import csv
+import io
+import wave
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from ser.audio import AudioPreprocessor, TrainAugmenter, apply_condition, load_wav_mono
+from ser.audio import AudioPreprocessor, TrainAugmenter, apply_condition, load_wav_mono, to_mono
 from ser.data.hf_fetcher import resolve_hf_token
 from ser.data.schema import UtteranceRecord
 
@@ -26,6 +29,76 @@ def read_eval_manifest_rows(path: str | Path) -> list[dict[str, str]]:
         return list(csv.DictReader(fh))
 
 
+def _decode_audio_bytes(raw_bytes: bytes) -> tuple[np.ndarray, int]:
+    """Decode WAV/FLAC/OGG bytes via soundfile (preferred) with stdlib wave fallback."""
+    try:
+        import soundfile as sf  # type: ignore[import-not-found]
+
+        data, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=False)
+        return to_mono(np.asarray(data, dtype=np.float32)), int(sr)
+    except ImportError:
+        pass
+
+    with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
+        n_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sr = wf.getframerate()
+        frames = wf.readframes(wf.getnframes())
+    if sampwidth == 2:
+        arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sampwidth == 4:
+        arr = np.frombuffer(frames, dtype=np.int32).astype(np.float32) / 2147483648.0
+    else:
+        arr = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    if n_channels > 1:
+        arr = arr.reshape(-1, n_channels)
+    return to_mono(arr), int(sr)
+
+
+def _extract_waveform_and_sr(audio_obj: Any) -> tuple[np.ndarray, int] | None:
+    """Extract ``(mono_float32, sample_rate)`` from v2/v3 dict, v4 AudioDecoder, or raw bytes."""
+    if audio_obj is None:
+        return None
+
+    # 1) datasets >= 4.0 torchcodec AudioDecoder
+    if hasattr(audio_obj, "get_all_samples"):
+        samples = audio_obj.get_all_samples()
+        data = samples.data
+        if hasattr(data, "detach"):
+            data = data.detach().cpu().numpy()
+        return to_mono(np.asarray(data, dtype=np.float32)), int(samples.sample_rate)
+
+    # 2) Mapping / dict (datasets v2/v3 decoded dict or decode=False raw bytes dict)
+    if isinstance(audio_obj, Mapping):
+        if "array" in audio_obj and audio_obj["array"] is not None:
+            return to_mono(np.asarray(audio_obj["array"], dtype=np.float32)), int(
+                audio_obj["sampling_rate"]
+            )
+        raw_bytes = audio_obj.get("bytes")
+        if raw_bytes is not None:
+            return _decode_audio_bytes(bytes(raw_bytes))
+        raw_path = audio_obj.get("path")
+        if raw_path and Path(str(raw_path)).is_file():
+            try:
+                import soundfile as sf  # type: ignore[import-not-found]
+
+                data, sr = sf.read(str(raw_path), dtype="float32", always_2d=False)
+                return to_mono(np.asarray(data, dtype=np.float32)), int(sr)
+            except ImportError:
+                return load_wav_mono(str(raw_path), target_sr=16000), 16000
+
+    # 3) Fallback for mapping-like objects that support __getitem__("array")
+    try:
+        arr = audio_obj["array"]
+        sr = audio_obj["sampling_rate"]
+        if arr is not None:
+            return to_mono(np.asarray(arr, dtype=np.float32)), int(sr)
+    except Exception:
+        pass
+
+    return None
+
+
 def _select_audio_from_hf_row(
     hf_row: dict[str, Any],
     is_train: bool,
@@ -33,9 +106,10 @@ def _select_audio_from_hf_row(
     rng: np.random.Generator,
 ) -> tuple[np.ndarray, int]:
     """Extract ``(waveform_1d, sample_rate)`` from a Hugging Face dataset row."""
-    if "audio" in hf_row and isinstance(hf_row["audio"], dict):
-        audio = hf_row["audio"]
-        return np.asarray(audio["array"], dtype=np.float32), int(audio["sampling_rate"])
+    if "audio" in hf_row:
+        extracted = _extract_waveform_and_sr(hf_row["audio"])
+        if extracted is not None:
+            return extracted
 
     # Handle multi-microphone corpora such as airesearch/thai-ser
     if is_train and bool(aug_cfg.get("enabled", False)):
@@ -44,27 +118,19 @@ def _select_audio_from_hf_row(
             "mic_clip",
             "mic_middle",
         ]
-        available = [
-            col
-            for col in mic_candidates
-            if col in hf_row
-            and isinstance(hf_row[col], dict)
-            and hf_row[col].get("array") is not None
-        ]
+        available = [col for col in mic_candidates if col in hf_row and hf_row[col] is not None]
         if available:
             chosen = available[int(rng.integers(0, len(available)))]
-            audio = hf_row[chosen]
-            return np.asarray(audio["array"], dtype=np.float32), int(audio["sampling_rate"])
+            extracted = _extract_waveform_and_sr(hf_row[chosen])
+            if extracted is not None:
+                return extracted
 
     eval_mic = str(aug_cfg.get("thai_ser_eval_mic", "mic_con"))
     for fallback_col in (eval_mic, "mic_con", "mic_clip", "mic_middle", "mic_zoom"):
-        if (
-            fallback_col in hf_row
-            and isinstance(hf_row[fallback_col], dict)
-            and hf_row[fallback_col].get("array") is not None
-        ):
-            audio = hf_row[fallback_col]
-            return np.asarray(audio["array"], dtype=np.float32), int(audio["sampling_rate"])
+        if fallback_col in hf_row and hf_row[fallback_col] is not None:
+            extracted = _extract_waveform_and_sr(hf_row[fallback_col])
+            if extracted is not None:
+                return extracted
 
     raise KeyError(f"Could not find an audio column in HF row keys: {sorted(hf_row.keys())}")
 
@@ -105,20 +171,48 @@ class ManifestAudioDataset:
         key = (dataset_id, config, split)
         if key not in self._hf_datasets:
             try:
-                from datasets import load_dataset
+                from datasets import Audio, load_dataset
             except ImportError as exc:
                 raise ImportError(
                     "Loading remote Hugging Face audio requires the `datasets` package. "
                     "Install with `pip install -e '.[ml,hf]'`."
                 ) from exc
             token = resolve_hf_token()
-            self._hf_datasets[key] = load_dataset(
+            ds = load_dataset(
                 dataset_id,
                 config or None,
                 split=split or "train",
                 token=token,
             )
+            # Decode audio via soundfile/bytes to stay compatible across datasets v2/v3/v4
+            # without depending on torchcodec/FFmpeg shared libraries.
+            for col_name, feat in list(getattr(ds, "features", {}).items()):
+                if isinstance(feat, Audio):
+                    ds = ds.cast_column(col_name, Audio(decode=False))
+            self._hf_datasets[key] = ds
         return self._hf_datasets[key]
+
+    def preload_hf_datasets(self, indices: list[int] | None = None) -> None:
+        """Pre-load unique HF datasets in the main process before DataLoader spawns workers."""
+        target_rows = (
+            [self.rows[i] for i in indices if 0 <= i < len(self.rows)]
+            if indices is not None
+            else self.rows
+        )
+        seen: set[tuple[str, str, str]] = set()
+        for row in target_rows:
+            audio_path = (row.get("audio_path") or "").strip()
+            if audio_path and not audio_path.startswith("hf://") and Path(audio_path).is_file():
+                continue
+            ds_id = (row.get("hf_dataset") or "").strip()
+            if not ds_id:
+                continue
+            cfg = (row.get("hf_config") or "default").strip()
+            spl = (row.get("hf_split") or "train").strip()
+            key = (ds_id, cfg, spl)
+            if key not in seen:
+                seen.add(key)
+                self._load_hf_dataset(ds_id, cfg, spl)
 
     def _load_raw_audio(
         self, row: dict[str, str], rng: np.random.Generator

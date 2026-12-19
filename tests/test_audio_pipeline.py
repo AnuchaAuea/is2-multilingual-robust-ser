@@ -227,3 +227,52 @@ def test_dataset_collator_and_build_corrupted_eval_cli(tmp_path: Path) -> None:
     assert batch["attention_mask"].shape == (2, 12800)
     assert int(batch["attention_mask"][0].sum()) == 8000
     assert int(batch["attention_mask"][1].sum()) == 12800
+
+
+def test_select_audio_from_hf_row_supports_v2_dict_v4_decoder_and_bytes(tmp_path: Path) -> None:
+    from ser.data.dataset import _select_audio_from_hf_row
+
+    rng = np.random.default_rng(0)
+    sine = _make_sine(440.0, sr=16000, duration_sec=0.25)
+
+    # 1) datasets v2/v3 dict["array"]
+    wav1, sr1 = _select_audio_from_hf_row(
+        {"audio": {"array": sine, "sampling_rate": 16000}},
+        is_train=False,
+        aug_cfg={},
+        rng=rng,
+    )
+    assert sr1 == 16000
+    assert wav1.shape == sine.shape
+
+    # 2) datasets v4 torchcodec AudioDecoder-like object
+    class _FakeSamples:
+        def __init__(self, data: np.ndarray, sample_rate: int) -> None:
+            self.data = data
+            self.sample_rate = sample_rate
+
+    class _FakeAudioDecoder:
+        def get_all_samples(self) -> _FakeSamples:
+            return _FakeSamples(np.stack([sine, sine], axis=0), 48000)
+
+    wav2, sr2 = _select_audio_from_hf_row(
+        {"audio": _FakeAudioDecoder()},
+        is_train=False,
+        aug_cfg={},
+        rng=rng,
+    )
+    assert sr2 == 48000
+    assert wav2.ndim == 1
+    assert wav2.shape == sine.shape
+
+    # 3) datasets Audio(decode=False) raw bytes dict
+    wav_file = tmp_path / "sample.wav"
+    save_wav_pcm16(wav_file, sine, sample_rate=16000)
+    wav3, sr3 = _select_audio_from_hf_row(
+        {"mic_con": {"bytes": wav_file.read_bytes(), "path": "sample.wav"}},
+        is_train=False,
+        aug_cfg={},
+        rng=rng,
+    )
+    assert sr3 == 16000
+    assert wav3.shape == sine.shape

@@ -111,7 +111,11 @@ def evaluate_checkpoint(
         seed=seed,
     )
     if max_samples is not None and max_samples > 0:
-        eval_ds = Subset(eval_ds, list(range(min(len(eval_ds), max_samples))))
+        eval_indices = list(range(min(len(eval_ds), max_samples)))
+        eval_ds.preload_hf_datasets(eval_indices)
+        eval_ds = Subset(eval_ds, eval_indices)
+    else:
+        eval_ds.preload_hf_datasets()
 
     train_cfg = cfg.get("training") or {}
     batch_size = int(train_cfg.get("batch_size", 4))
