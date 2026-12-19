@@ -1,0 +1,46 @@
+defaults:
+  - ../base.yaml
+  - ../data/multilingual_5lang.yaml
+  - ../augmentation/acoustic_channel.yaml
+
+experiment:
+  name: model1_multitask_robust
+  family: proposed
+
+runtime:
+  device: auto
+
+model:
+  family: proposed
+  architecture: multitask_dual_head
+  backbone: facebook/wav2vec2-xls-r-300m
+  dropout: 0.2
+  emo_hidden_dim: 256
+  lang_hidden_dim: 128
+  use_weighted_layer_sum: true
+  freeze_feature_encoder: true
+  gradient_checkpointing: true
+
+loss:
+  emotion_loss: ce
+  class_weight_mode: inverse_freq
+  effective_num_beta: 0.999
+  label_smoothing: 0.05
+  focal_gamma: 2.0
+  lang_loss_weight: 0.3
+
+# Identical optimization setup to model1_clean.yaml for fair Clean vs Robust comparison.
+training:
+  epochs: 20
+  batch_size: 4
+  grad_accum_steps: 4
+  num_workers: 2
+  freeze_backbone_epochs: 2
+  lr_backbone: 2.0e-5
+  lr_head: 2.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  max_grad_norm: 1.0
+  mixed_precision: fp16
+  early_stopping_patience: 5
+  monitor: val_emo_uar

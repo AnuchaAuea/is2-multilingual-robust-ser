@@ -1,0 +1,197 @@
+defaults:
+  - ../base.yaml
+
+# Shared label harmonization mapping for basis-ai/basis-global-emotions (38 steers -> 4 canonical)
+# Note: intensity_override handles intensity == "neutral" BEFORE steer lookup.
+_basis_defaults: &basis_label_map
+  calm: neutral
+  happy: happy
+  excited: happy
+  amused: happy
+  laughing: happy
+  playful: happy
+  grateful: happy
+  proud: happy
+  relieved: happy
+  sad: sad
+  crying: sad
+  disappointed: sad
+  guilty: sad
+  nostalgic: sad
+  embarrassed: sad
+  angry: angry
+  frustrated: angry
+  disgusted: angry
+  sarcastic: angry
+  shouting: angry
+
+_basis_intensity_override: &basis_intensity_override
+  column: intensity
+  value: neutral
+  target_label: neutral
+
+data:
+  dataset_name: multilingual_5lang
+  manifest_dir: data/manifests/multilingual_5lang
+  cache_dir: data/manifests/.cache
+  speaker_disjoint: true
+  neutral_cap_ratio: 1.25
+  split_ratios:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+  languages:
+    - th
+    - zh
+    - ja
+    - ko
+    - en
+  corpora:
+    - name: basis_th
+      language: th
+      source_type: hf_viewer
+      hf_dataset: basis-ai/basis-global-emotions
+      hf_config: th-TH
+      hf_split: train
+      utterance_id_column: recording_id
+      speaker_column: speaker_id
+      label_column: steer
+      duration_column: duration_s
+      min_duration_sec: 0.5
+      max_duration_sec: 30.0
+      intensity_override: *basis_intensity_override
+      label_map: *basis_label_map
+
+    - name: thai_ser_th
+      language: th
+      source_type: hf_viewer
+      hf_dataset: airesearch/thai-ser
+      hf_config: default
+      hf_split: train
+      utterance_id_column: audio_id
+      speaker_column: actor_id
+      label_column: majority_emo
+      quality_column: agreement
+      min_quality: 0.6
+      # Sample 25 evenly-spaced studio sessions (50 rows each = 1,250 raw rows)
+      # to supplement basis_th while keeping speaker diversity high.
+      block_sampling:
+        start_offset: 0
+        num_blocks: 25
+        block_stride: 950
+        sub_block_offsets: [0]
+        rows_per_sub_block: 50
+      label_map:
+        neutral: neutral
+        happy: happy
+        sad: sad
+        angry: angry
+
+    - name: basis_ja
+      language: ja
+      source_type: hf_viewer
+      hf_dataset: basis-ai/basis-global-emotions
+      hf_config: ja-JP
+      hf_split: train
+      utterance_id_column: recording_id
+      speaker_column: speaker_id
+      label_column: steer
+      duration_column: duration_s
+      min_duration_sec: 0.5
+      max_duration_sec: 30.0
+      intensity_override: *basis_intensity_override
+      label_map: *basis_label_map
+
+    - name: basis_ko
+      language: ko
+      source_type: hf_viewer
+      hf_dataset: basis-ai/basis-global-emotions
+      hf_config: ko-KR
+      hf_split: train
+      utterance_id_column: recording_id
+      speaker_column: speaker_id
+      label_column: steer
+      duration_column: duration_s
+      min_duration_sec: 0.5
+      max_duration_sec: 30.0
+      intensity_override: *basis_intensity_override
+      label_map: *basis_label_map
+
+    - name: k_financial_ko
+      language: ko
+      source_type: hf_viewer
+      hf_dataset: dynohyuck/K-FinancialSpeech
+      hf_config: default
+      hf_split: train
+      speaker_column: speaker_id
+      label_column: label
+      duration_column: duration
+      min_duration_sec: 0.5
+      max_duration_sec: 30.0
+      # 10 speakers (spk01..spk10), 125 rows/speaker:
+      # anger(0), anxiety(25), sadness(50), happiness(75), neutral(100).
+      block_sampling:
+        start_offset: 0
+        num_blocks: 10
+        block_stride: 125
+        sub_block_offsets: [0, 50, 75, 100]
+        rows_per_sub_block: 10
+      label_map:
+        neutral: neutral
+        happiness: happy
+        sadness: sad
+        anger: angry
+
+    - name: basis_en
+      language: en
+      source_type: hf_viewer
+      hf_dataset: basis-ai/basis-global-emotions
+      hf_config: en-US
+      hf_split: train
+      utterance_id_column: recording_id
+      speaker_column: speaker_id
+      label_column: steer
+      duration_column: duration_s
+      min_duration_sec: 0.5
+      max_duration_sec: 30.0
+      intensity_override: *basis_intensity_override
+      label_map: *basis_label_map
+
+    - name: basis_zh
+      language: zh
+      source_type: hf_viewer
+      hf_dataset: basis-ai/basis-global-emotions
+      hf_config: zh-TW
+      hf_split: train
+      utterance_id_column: recording_id
+      speaker_column: speaker_id
+      label_column: steer
+      duration_column: duration_s
+      min_duration_sec: 0.5
+      max_duration_sec: 30.0
+      intensity_override: *basis_intensity_override
+      label_map: *basis_label_map
+
+    - name: esd_zh
+      language: zh
+      source_type: hf_viewer
+      hf_dataset: jspaulsen/esd
+      hf_config: default
+      hf_split: train
+      speaker_column: speaker_id
+      label_column: emotion
+      language_filter_column: language
+      language_filter_value: zh
+      # Rows 0..17499 contain all 10 zh speakers (0001..0010), 1750 rows/speaker,
+      # ordered in 350-row emotion blocks: anger(0), happiness(350), neutral(700), sadness(1050).
+      block_sampling:
+        start_offset: 0
+        num_blocks: 10
+        block_stride: 1750
+        sub_block_offsets: [0, 350, 700, 1050]
+        rows_per_sub_block: 25
+      label_map:
+        neutral: neutral
+        happiness: happy
+        sadness: sad
+        anger: angry

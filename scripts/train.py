@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 
+from ser.training import MultiTaskTrainer
 from ser.utils import create_tracker, load_config, set_seed
 
 
@@ -15,6 +16,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         description="Train a baseline or proposed multilingual robust SER model."
     )
     parser.add_argument("--config", required=True, help="Path to YAML experiment config.")
+    parser.add_argument(
+        "--output-dir",
+        default=None,
+        help="Optional directory to write best.pt and train_history.json.",
+    )
+    parser.add_argument(
+        "--max-samples",
+        type=int,
+        default=None,
+        help="Optional cap on train/val samples for rapid smoke testing.",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -42,13 +54,24 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(cfg, indent=2, sort_keys=True))
         return 0
 
-    print(
-        "Training loop is not implemented yet. "
-        "Implement dataset, model, and trainer modules in src/ser/data/, "
-        "src/ser/models/, and src/ser/training/.",
-        file=sys.stderr,
+    trainer = MultiTaskTrainer(
+        cfg=cfg,
+        output_dir=args.output_dir,
+        max_samples=args.max_samples,
     )
-    return 1
+    try:
+        summary = trainer.fit()
+    except (ImportError, FileNotFoundError, RuntimeError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    print(
+        f"Training complete ({summary['run_name']}): "
+        f"best_epoch={summary['best_epoch']}, "
+        f"best_val_emo_uar={summary['best_val_emo_uar']:.4f}, "
+        f"checkpoint={summary['checkpoint_path']}"
+    )
+    return 0
 
 
 if __name__ == "__main__":

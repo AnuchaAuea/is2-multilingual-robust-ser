@@ -1,4 +1,12 @@
 augmentation:
+  enabled: true
+  apply_prob: 0.7
+  synthetic_fallback: true
+  thai_ser_train_mics:
+    - mic_con
+    - mic_clip
+    - mic_middle
+  thai_ser_eval_mic: mic_con
   noise:
     enabled: true
     noise_dir: data/noise_and_rir/noise

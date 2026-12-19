@@ -1,0 +1,29 @@
+# Clean-only training config (no train augmentation) while keeping all 6 eval conditions
+# so Clean Baseline models can still be benchmarked under noise/reverb/telephony degradation.
+augmentation:
+  enabled: false
+  apply_prob: 0.0
+  synthetic_fallback: true
+  thai_ser_eval_mic: mic_con
+  noise:
+    enabled: false
+    noise_dir: data/noise_and_rir/noise
+    snr_db: [0, 5, 10, 15, 20]
+  reverb:
+    enabled: false
+    rir_dir: data/noise_and_rir/rir
+  telephony:
+    enabled: false
+    target_sample_rate: 8000
+    bandpass_hz: [300, 3400]
+    codecs:
+      - g711_ulaw
+      - amr_nb
+
+eval_conditions:
+  - clean
+  - noise_20db
+  - noise_10db
+  - noise_0db
+  - reverb
+  - telephony_8k

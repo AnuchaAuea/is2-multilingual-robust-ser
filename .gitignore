@@ -84,3 +84,6 @@ wandb/
 Thumbs.db
 .vscode/
 .idea/
+
+# Antigravity session summary hook internal state
+session-logs/.state/

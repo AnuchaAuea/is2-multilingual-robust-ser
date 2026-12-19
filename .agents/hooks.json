@@ -1,0 +1,19 @@
+{
+  "is2-session-summary": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/session_summary_hook.py",
+        "timeout": 15
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/session_summary_hook.py",
+        "timeout": 15
+      }
+    ]
+  }
+}
