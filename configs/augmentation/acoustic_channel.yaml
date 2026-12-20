@@ -10,10 +10,14 @@ augmentation:
   noise:
     enabled: true
     noise_dir: data/noise_and_rir/noise
+    train_noise_dir: data/noise_and_rir/noise/train
+    eval_noise_dir: data/noise_and_rir/noise/eval
     snr_db: [0, 5, 10, 15, 20]
   reverb:
     enabled: true
     rir_dir: data/noise_and_rir/rir
+    train_rir_dir: data/noise_and_rir/rir/train
+    eval_rir_dir: data/noise_and_rir/rir/eval
   telephony:
     enabled: true
     target_sample_rate: 8000
@@ -21,6 +25,11 @@ augmentation:
     codecs:
       - g711_ulaw
       - amr_nb
+  channel_eq:
+    enabled: true
+    prob: 0.4
+    max_tilt_db: 6.0
+    max_bell_db: 4.0
 
 eval_conditions:
   - clean

@@ -17,6 +17,10 @@ model:
   dropout: 0.2
   emo_hidden_dim: 256
   lang_hidden_dim: 128
+  pooling: attentive_stats
+  attn_dim: 128
+  mask_time_prob: 0.05
+  mask_feature_prob: 0.05
   use_weighted_layer_sum: true
   freeze_feature_encoder: true
   gradient_checkpointing: true
@@ -26,12 +30,13 @@ loss:
   class_weight_mode: inverse_freq
   effective_num_beta: 0.999
   label_smoothing: 0.05
+  lang_label_smoothing: 0.05
   focal_gamma: 2.0
   lang_loss_weight: 0.3
 
 # Identical optimization setup to model1_clean.yaml for fair Clean vs Robust comparison.
 training:
-  epochs: 20
+  epochs: 15
   batch_size: 4
   grad_accum_steps: 4
   num_workers: 2
@@ -44,3 +49,5 @@ training:
   mixed_precision: fp16
   early_stopping_patience: 5
   monitor: val_emo_uar
+  corpus_balance_power: 0.5
+  calibrate_logit_prior: true

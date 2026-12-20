@@ -20,12 +20,15 @@ def assign_speaker_disjoint_splits(
     records: list[UtteranceRecord],
     split_ratios: dict[str, float] | None = None,
     seed: int = 42,
+    min_eval_speakers: int = 2,
 ) -> list[UtteranceRecord]:
     """Assign ``train`` / ``val`` / ``test`` splits with zero speaker overlap per corpus.
 
     Speakers within each ``(language, corpus)`` group are assigned greedily (largest speakers
     first, deterministic tie-breaking via ``seed``) to whichever split minimizes the normalized
-    squared error between current and target per-emotion counts.
+    squared error between current and target per-emotion counts. When a corpus has enough
+    speakers (``>= len(split_names) * min_eval_speakers``), ``val`` and ``test`` are each
+    guaranteed at least ``min_eval_speakers`` unique speakers to avoid single-speaker eval bias.
     """
     ratios = dict(split_ratios or DEFAULT_SPLIT_RATIOS)
     split_names = [s for s in ("train", "val", "test") if s in ratios and ratios[s] > 0]
@@ -34,6 +37,7 @@ def assign_speaker_disjoint_splits(
 
     total_weight = sum(ratios[s] for s in split_names)
     norm_ratios = {s: ratios[s] / total_weight for s in split_names}
+    min_eval_req = max(1, int(min_eval_speakers))
 
     by_group: dict[tuple[str, str], list[UtteranceRecord]] = defaultdict(list)
     for rec in records:
@@ -53,6 +57,13 @@ def assign_speaker_disjoint_splits(
                 f"Cannot perform speaker-disjoint split across {split_names} for "
                 f"{_lang}:{_corpus}: only {len(speakers)} unique speaker(s) available."
             )
+
+        # Require at least min_eval_req speakers in val/test when corpus has enough speakers.
+        can_enforce_eval_min = len(speakers) >= len(split_names) * min_eval_req
+        min_speakers_req: dict[str, int] = {
+            sp: (min_eval_req if (sp in ("val", "test") and can_enforce_eval_min) else 1)
+            for sp in split_names
+        }
 
         # Deterministic tie-break order, then sort largest speaker groups first.
         tie_order = {spk: idx for idx, spk in enumerate(speakers)}
@@ -80,11 +91,16 @@ def assign_speaker_disjoint_splits(
             spk_recs = by_speaker[spk]
             spk_emo_counts = Counter(r.emotion for r in spk_recs)
             remaining_speakers = len(speakers) - spk_idx
-            empty_splits = [sp for sp in split_names if cur_speakers[sp] == 0]
+            under_min_splits = [
+                sp for sp in split_names if cur_speakers[sp] < min_speakers_req[sp]
+            ]
+            total_deficit = sum(
+                max(0, min_speakers_req[sp] - cur_speakers[sp]) for sp in split_names
+            )
 
-            # Ensure every split receives at least one speaker.
-            if empty_splits and remaining_speakers <= len(empty_splits):
-                candidate_splits = empty_splits
+            # Ensure every split meets its minimum speaker quota before remaining speakers run out.
+            if under_min_splits and remaining_speakers <= total_deficit:
+                candidate_splits = under_min_splits
             else:
                 candidate_splits = split_names
 

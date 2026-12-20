@@ -110,6 +110,12 @@ def evaluate_checkpoint(
         is_train=False,
         seed=seed,
     )
+    print(
+        f"[Evaluation] Eval assets: "
+        f"{len(eval_ds._eval_noise_files)} real noise WAVs, "
+        f"{len(eval_ds._eval_rir_files)} real RIR WAVs "
+        "(0 = synthetic fallback)"
+    )
     if max_samples is not None and max_samples > 0:
         eval_indices = list(range(min(len(eval_ds), max_samples)))
         eval_ds.preload_hf_datasets(eval_indices)
@@ -129,6 +135,25 @@ def evaluate_checkpoint(
         pin_memory=torch.cuda.is_available(),
     )
 
+    calibration = payload.get("emotion_calibration")
+    calib_tau = 0.0
+    calib_log_priors: Any = None
+    if isinstance(calibration, dict):
+        tau_val = float(calibration.get("tau", 0.0))
+        priors_list = calibration.get("log_priors")
+        if (
+            tau_val > 0.0
+            and isinstance(priors_list, list)
+            and len(priors_list) == len(emotion_labels)
+        ):
+            calib_tau = tau_val
+            calib_log_priors = torch.tensor(priors_list, dtype=torch.float32, device=device)
+            print(
+                f"[Evaluation] Applying Val-calibrated logit prior adjustment: "
+                f"tau={calib_tau:.2f} (val UAR {calibration.get('raw_val_uar', 0.0):.4f} -> "
+                f"{calibration.get('calibrated_val_uar', 0.0):.4f})"
+            )
+
     predictions: list[dict[str, Any]] = []
     infer_time_sec = 0.0
     total_items = 0
@@ -146,7 +171,11 @@ def evaluate_checkpoint(
                 torch.cuda.synchronize()
             infer_time_sec += time.perf_counter() - t0
 
-            emo_probs = torch.softmax(out["emotion_logits"], dim=-1)
+            emo_logits = out["emotion_logits"]
+            if calib_tau > 0.0 and calib_log_priors is not None:
+                emo_logits = emo_logits - calib_tau * calib_log_priors.to(emo_logits.dtype)
+
+            emo_probs = torch.softmax(emo_logits, dim=-1)
             lang_probs = torch.softmax(out["language_logits"], dim=-1)
             emo_conf, emo_pred_idx = emo_probs.max(dim=-1)
             lang_conf, lang_pred_idx = lang_probs.max(dim=-1)
@@ -174,6 +203,7 @@ def evaluate_checkpoint(
         "checkpoint_size_mb": ckpt_size_mb,
         "avg_inference_ms": avg_ms,
         "device": str(device),
+        "logit_prior_tau": calib_tau,
     }
 
     report = evaluate_multitask_predictions(

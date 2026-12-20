@@ -59,6 +59,23 @@ def normalize_loudness(
     return scaled.astype(np.float32)
 
 
+def normalize_zero_mean_unit_var(
+    waveform: np.ndarray,
+    eps: float = 1e-7,
+) -> np.ndarray:
+    """Normalize a 1D waveform to zero mean and unit variance (matches Wav2Vec2FeatureExtractor)."""
+    arr = to_mono(waveform).astype(np.float64)
+    if arr.size == 0:
+        return arr.astype(np.float32)
+    mean = float(np.mean(arr))
+    centered = arr - mean
+    var = float(np.mean(np.square(centered)))
+    if var < 1e-12:
+        return np.zeros_like(arr, dtype=np.float32)
+    normed = centered / float(np.sqrt(var + eps))
+    return normed.astype(np.float32)
+
+
 def fix_duration(
     waveform: np.ndarray,
     sample_rate: int,

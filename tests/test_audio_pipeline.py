@@ -12,6 +12,7 @@ from ser.audio import (
     AudioPreprocessor,
     TrainAugmenter,
     add_noise_snr,
+    apply_channel_eq,
     apply_condition,
     apply_reverb,
     apply_telephony,
@@ -19,7 +20,9 @@ from ser.audio import (
     fix_duration,
     load_wav_mono,
     normalize_loudness,
+    normalize_zero_mean_unit_var,
     resample_waveform,
+    resolve_split_asset_files,
     save_wav_pcm16,
     to_mono,
 )
@@ -276,3 +279,196 @@ def test_select_audio_from_hf_row_supports_v2_dict_v4_decoder_and_bytes(tmp_path
     )
     assert sr3 == 16000
     assert wav3.shape == sine.shape
+
+
+def test_normalize_zero_mean_unit_var_and_dataset_input_norm(tmp_path: Path) -> None:
+    sig = _make_sine(440.0, sr=16000, duration_sec=1.0) * 0.1 + 0.05
+    normed = normalize_zero_mean_unit_var(sig)
+    assert abs(float(np.mean(normed))) < 1e-5
+    assert abs(float(np.std(normed)) - 1.0) < 1e-3
+
+    # Silent waveform must not produce NaN/Inf
+    silent = np.zeros(1600, dtype=np.float32)
+    silent_norm = normalize_zero_mean_unit_var(silent)
+    assert np.all(np.isfinite(silent_norm))
+    assert float(np.max(np.abs(silent_norm))) == 0.0
+
+    # End-to-end check inside ManifestAudioDataset across clean and noise_0db
+    wav_path = tmp_path / "utt.wav"
+    save_wav_pcm16(wav_path, _make_sine(500.0, sr=16000, duration_sec=0.5), sample_rate=16000)
+    manifest = tmp_path / "eval.csv"
+    with manifest.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.DictWriter(
+            fh,
+            fieldnames=[
+                "utterance_id",
+                "audio_path",
+                "speaker_id",
+                "language",
+                "corpus",
+                "emotion",
+                "raw_label",
+                "split",
+                "duration_sec",
+                "hf_dataset",
+                "hf_config",
+                "hf_split",
+                "hf_row_idx",
+                "condition",
+                "corruption_seed",
+            ],
+        )
+        writer.writeheader()
+        for cond in ("clean", "noise_0db", "telephony_8k"):
+            writer.writerow(
+                {
+                    "utterance_id": f"u_{cond}",
+                    "audio_path": str(wav_path),
+                    "speaker_id": "s1",
+                    "language": "en",
+                    "corpus": "basis_en",
+                    "emotion": "happy",
+                    "raw_label": "happy",
+                    "split": "test",
+                    "duration_sec": "0.5",
+                    "hf_dataset": "",
+                    "hf_config": "",
+                    "hf_split": "",
+                    "hf_row_idx": "",
+                    "condition": cond,
+                    "corruption_seed": "123",
+                }
+            )
+
+    ds_norm = ManifestAudioDataset(
+        manifest_path=manifest,
+        audio_cfg={"sample_rate": 16000, "mono": True, "normalize_model_input": True},
+        aug_cfg={"enabled": False},
+        is_train=False,
+    )
+    for idx in range(len(ds_norm)):
+        item = ds_norm[idx]
+        arr = item["input_values"]
+        assert abs(float(np.mean(arr))) < 1e-4
+        assert abs(float(np.std(arr)) - 1.0) < 1e-2
+
+    ds_raw = ManifestAudioDataset(
+        manifest_path=manifest,
+        audio_cfg={"sample_rate": 16000, "mono": True, "normalize_model_input": False},
+        aug_cfg={"enabled": False},
+        is_train=False,
+    )
+    raw_clean = ds_raw[0]["input_values"]
+    assert abs(float(np.sqrt(np.mean(np.square(raw_clean)))) - 0.1) < 0.02
+
+
+def test_resolve_split_asset_files_prevents_train_eval_leakage(tmp_path: Path) -> None:
+    noise_train = tmp_path / "noise" / "train" / "n_train.wav"
+    noise_eval = tmp_path / "noise" / "eval" / "n_eval.wav"
+    rir_eval_only = tmp_path / "rir" / "eval" / "r_eval.wav"
+    sine = _make_sine(300.0, sr=16000, duration_sec=0.2)
+    save_wav_pcm16(noise_train, sine, sample_rate=16000)
+    save_wav_pcm16(noise_eval, sine, sample_rate=16000)
+    save_wav_pcm16(rir_eval_only, sine, sample_rate=16000)
+
+    aug_cfg = {
+        "enabled": True,
+        "noise": {
+            "enabled": True,
+            "noise_dir": str(tmp_path / "noise"),
+            "train_noise_dir": str(tmp_path / "noise" / "train"),
+            "eval_noise_dir": str(tmp_path / "noise" / "eval"),
+        },
+        "reverb": {
+            "enabled": True,
+            "rir_dir": str(tmp_path / "rir"),
+            "train_rir_dir": str(tmp_path / "rir" / "train"),
+            "eval_rir_dir": str(tmp_path / "rir" / "eval"),
+        },
+    }
+    train_aug = TrainAugmenter(aug_cfg)
+    assert [p.name for p in train_aug.noise_files] == ["n_train.wav"]
+    # Even though rir/eval exists, train must NEVER leak eval RIRs when rir/train is empty
+    assert train_aug.rir_files == []
+
+    eval_noise = resolve_split_asset_files(aug_cfg["noise"], split="eval", fallback_key="noise_dir")
+    eval_rir = resolve_split_asset_files(aug_cfg["reverb"], split="eval", fallback_key="rir_dir")
+    assert [p.name for p in eval_noise] == ["n_eval.wav"]
+    assert [p.name for p in eval_rir] == ["r_eval.wav"]
+    assert set(train_aug.noise_files).isdisjoint(set(eval_noise))
+
+
+def test_reseed_rng_and_prepare_noise_rir_cli_dry_run(tmp_path: Path) -> None:
+    wav_path = tmp_path / "utt.wav"
+    save_wav_pcm16(wav_path, _make_sine(440.0, sr=16000, duration_sec=0.5), sample_rate=16000)
+    manifest = tmp_path / "train.csv"
+    write_manifest_csv(
+        manifest,
+        [
+            UtteranceRecord(
+                utterance_id="u1",
+                audio_path=str(wav_path),
+                speaker_id="s1",
+                language="th",
+                corpus="basis_th",
+                emotion="neutral",
+                raw_label="calm",
+                split="train",
+                duration_sec=0.5,
+            )
+        ],
+    )
+    ds = ManifestAudioDataset(
+        manifest_path=manifest,
+        audio_cfg={"sample_rate": 16000, "mono": True},
+        aug_cfg={
+            "enabled": True,
+            "apply_prob": 1.0,
+            "noise": {"enabled": True, "snr_db": [0, 10, 20]},
+        },
+        is_train=True,
+        seed=42,
+    )
+    ds.reseed_rng(1001)
+    sample_a1 = ds[0]["input_values"]
+    ds.reseed_rng(1001)
+    sample_a2 = ds[0]["input_values"]
+    ds.reseed_rng(2002)
+    sample_b = ds[0]["input_values"]
+    assert np.array_equal(sample_a1, sample_a2)
+    assert not np.array_equal(sample_a1, sample_b)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/prepare_noise_rir.py"),
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_apply_channel_eq_and_train_augmenter_channel_eq() -> None:
+    sr = 16000
+    sig = _make_sine(400.0, sr=sr, duration_sec=1.0) + _make_sine(2400.0, sr=sr, duration_sec=1.0)
+    shaped = apply_channel_eq(sig, sample_rate=sr, rng=np.random.default_rng(7))
+    assert shaped.shape == sig.shape
+    assert np.all(np.isfinite(shaped))
+    assert not np.allclose(shaped, sig)
+    in_rms = float(np.sqrt(np.mean(np.square(sig))))
+    out_rms = float(np.sqrt(np.mean(np.square(shaped))))
+    assert abs(in_rms - out_rms) / in_rms < 0.05
+
+    aug = TrainAugmenter(
+        {
+            "enabled": True,
+            "apply_prob": 0.0,
+            "channel_eq": {"enabled": True, "prob": 1.0, "max_tilt_db": 6.0, "max_bell_db": 4.0},
+        }
+    )
+    out = aug(sig, sample_rate=sr, rng=np.random.default_rng(11))
+    assert out.shape == sig.shape
+    assert not np.allclose(out, sig)

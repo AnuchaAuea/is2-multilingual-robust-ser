@@ -6,6 +6,7 @@ audio:
   sample_rate: 16000
   mono: true
   max_duration_sec: 10.0
+  normalize_model_input: true
 
 labels:
   - neutral

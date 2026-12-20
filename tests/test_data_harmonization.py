@@ -191,6 +191,36 @@ def test_speaker_disjoint_splits_and_leakage_validation() -> None:
         validate_speaker_disjoint(leaked)
 
 
+def test_speaker_disjoint_enforces_min_eval_speakers_on_10_speaker_corpus() -> None:
+    records: list[UtteranceRecord] = []
+    for spk_idx in range(10):
+        for emo in CANONICAL:
+            records.append(
+                UtteranceRecord(
+                    utterance_id=f"esd_{spk_idx}_{emo}",
+                    audio_path="",
+                    speaker_id=f"esd_spk{spk_idx:02d}",
+                    language="zh",
+                    corpus="esd_zh",
+                    emotion=emo,
+                    raw_label=emo,
+                )
+            )
+    split_recs = assign_speaker_disjoint_splits(
+        records,
+        split_ratios={"train": 0.70, "val": 0.15, "test": 0.15},
+        seed=42,
+        min_eval_speakers=2,
+    )
+    validate_speaker_disjoint(split_recs)
+    val_spks = {r.speaker_id for r in split_recs if r.split == "val"}
+    test_spks = {r.speaker_id for r in split_recs if r.split == "test"}
+    train_spks = {r.speaker_id for r in split_recs if r.split == "train"}
+    assert len(val_spks) >= 2
+    assert len(test_spks) >= 2
+    assert len(train_spks) == 10 - len(val_spks) - len(test_spks)
+
+
 def test_prepare_manifests_cli_end_to_end_local_jsonl(tmp_path: Path) -> None:
     jsonl_path = tmp_path / "mock_basis.jsonl"
     mock_rows = []

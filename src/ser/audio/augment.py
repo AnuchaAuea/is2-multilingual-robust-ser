@@ -31,6 +31,11 @@ def load_wav_mono(path: str | Path, target_sr: int = 16000) -> np.ndarray:
 
     if sampwidth == 2:
         data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sampwidth == 3:
+        raw_u8 = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+        padded = np.zeros((raw_u8.shape[0], 4), dtype=np.uint8)
+        padded[:, 1:4] = raw_u8
+        data = padded.view("<i4").ravel().astype(np.float32) / 2147483648.0
     elif sampwidth == 4:
         data = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
     elif sampwidth == 1:
@@ -232,13 +237,101 @@ def apply_telephony(
     return restored.astype(np.float32)
 
 
-def _discover_wav_files(directory: str | Path | None) -> list[Path]:
+def apply_channel_eq(
+    waveform: np.ndarray,
+    sample_rate: int = 16000,
+    max_tilt_db: float = 6.0,
+    max_bell_db: float = 4.0,
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Apply random spectral tilt + mid-band bell EQ to randomize microphone frequency response."""
+    arr = to_mono(waveform).astype(np.float64)
+    n = arr.shape[0]
+    if n == 0:
+        return arr.astype(np.float32)
+
+    gen = rng if rng is not None else np.random.default_rng()
+    freqs = np.fft.rfftfreq(n, d=1.0 / float(sample_rate))
+    nyq = max(100.0, float(sample_rate) * 0.5)
+
+    # Smooth log-frequency spectral tilt in [-max_tilt_db, +max_tilt_db]
+    log_f = np.log2(np.clip(freqs, 80.0, nyq))
+    log_norm = (log_f - np.log2(80.0)) / max(1e-6, np.log2(nyq) - np.log2(80.0))
+    tilt_db = float(gen.uniform(-abs(max_tilt_db), abs(max_tilt_db)))
+    gain_db = tilt_db * (log_norm - 0.5)
+
+    # Mild Gaussian bell peak/notch around a random speech formant frequency
+    if max_bell_db > 0.0:
+        center_hz = float(gen.uniform(400.0, min(3200.0, nyq * 0.8)))
+        bell_db = float(gen.uniform(-abs(max_bell_db), abs(max_bell_db)))
+        sigma_oct = float(gen.uniform(0.4, 1.0))
+        dist_oct = np.log2(np.clip(freqs, 40.0, nyq) / center_hz)
+        gain_db = gain_db + bell_db * np.exp(-0.5 * (dist_oct / sigma_oct) ** 2)
+
+    gain_lin = np.power(10.0, gain_db / 20.0)
+    spec = np.fft.rfft(arr)
+    shaped = np.fft.irfft(spec * gain_lin, n=n)
+
+    in_rms = float(np.sqrt(np.mean(np.square(arr))))
+    out_rms = float(np.sqrt(np.mean(np.square(shaped))))
+    if in_rms > 1e-8 and out_rms > 1e-8:
+        shaped = shaped * (in_rms / out_rms)
+    return shaped.astype(np.float32)
+
+
+def _discover_wav_files(
+    directory: str | Path | None,
+    exclude_subdirs: tuple[str, ...] = (),
+) -> list[Path]:
     if not directory:
         return []
     root = Path(directory)
     if not root.is_dir():
         return []
-    return sorted(p for p in root.rglob("*.wav") if p.is_file())
+    excluded = {s.lower() for s in exclude_subdirs}
+    results: list[Path] = []
+    for p in sorted(root.rglob("*.wav")):
+        if not p.is_file():
+            continue
+        if excluded:
+            rel_parts = {part.lower() for part in p.relative_to(root).parts[:-1]}
+            if rel_parts & excluded:
+                continue
+        results.append(p)
+    return results
+
+
+def resolve_split_asset_files(
+    section_cfg: dict[str, Any] | None,
+    split: str,
+    fallback_key: str,
+) -> list[Path]:
+    """Discover WAV assets for a disjoint ``train`` or ``eval`` split without leakage.
+
+    Lookup order:
+      1. Explicit split key (e.g. ``train_noise_dir`` / ``eval_noise_dir``).
+      2. ``<fallback_dir>/<split>`` subdirectory if it exists.
+      3. ``<fallback_dir>`` excluding sibling ``train``/``eval`` subdirectories.
+    """
+    cfg = section_cfg or {}
+    split_norm = str(split).strip().lower()
+    split_key = f"{split_norm}_{fallback_key}"
+    explicit = cfg.get(split_key)
+    if explicit:
+        files = _discover_wav_files(explicit)
+        if files:
+            return files
+
+    fallback_dir = cfg.get(fallback_key)
+    if fallback_dir:
+        split_subdir = Path(fallback_dir) / split_norm
+        sub_files = _discover_wav_files(split_subdir)
+        if sub_files:
+            return sub_files
+        # Only fall back to top-level / non-split WAVs so train and eval never leak
+        return _discover_wav_files(fallback_dir, exclude_subdirs=("train", "eval"))
+
+    return []
 
 
 def apply_condition(
@@ -265,7 +358,7 @@ def apply_condition(
         files = (
             noise_files
             if noise_files is not None
-            else _discover_wav_files((cfg.get("noise") or {}).get("noise_dir"))
+            else resolve_split_asset_files(cfg.get("noise"), split="eval", fallback_key="noise_dir")
         )
         noise_wav = None
         if files:
@@ -278,7 +371,7 @@ def apply_condition(
         files = (
             rir_files
             if rir_files is not None
-            else _discover_wav_files(reverb_cfg.get("rir_dir"))
+            else resolve_split_asset_files(reverb_cfg, split="eval", fallback_key="rir_dir")
         )
         rir_wav = None
         if files:
@@ -316,8 +409,13 @@ class TrainAugmenter:
         self.noise_cfg = self.cfg.get("noise") or {}
         self.reverb_cfg = self.cfg.get("reverb") or {}
         self.telephony_cfg = self.cfg.get("telephony") or {}
-        self.noise_files = _discover_wav_files(self.noise_cfg.get("noise_dir"))
-        self.rir_files = _discover_wav_files(self.reverb_cfg.get("rir_dir"))
+        self.channel_eq_cfg = self.cfg.get("channel_eq") or {}
+        self.noise_files = resolve_split_asset_files(
+            self.noise_cfg, split="train", fallback_key="noise_dir"
+        )
+        self.rir_files = resolve_split_asset_files(
+            self.reverb_cfg, split="train", fallback_key="rir_dir"
+        )
 
     def __call__(
         self,
@@ -330,8 +428,22 @@ class TrainAugmenter:
             return arr.astype(np.float32, copy=True)
 
         gen = rng if rng is not None else np.random.default_rng()
+        out = arr.astype(np.float32, copy=True)
+
+        # Optional microphone/channel EQ randomization (breaks studio/corpus channel shortcuts)
+        if bool(self.channel_eq_cfg.get("enabled", False)):
+            eq_prob = float(self.channel_eq_cfg.get("prob", 0.4))
+            if float(gen.random()) <= eq_prob:
+                out = apply_channel_eq(
+                    out,
+                    sample_rate=sample_rate,
+                    max_tilt_db=float(self.channel_eq_cfg.get("max_tilt_db", 6.0)),
+                    max_bell_db=float(self.channel_eq_cfg.get("max_bell_db", 4.0)),
+                    rng=gen,
+                )
+
         if float(gen.random()) > self.apply_prob:
-            return arr.astype(np.float32, copy=True)
+            return out
 
         active_ops: list[str] = []
         if bool(self.noise_cfg.get("enabled", False)):
@@ -342,9 +454,8 @@ class TrainAugmenter:
             active_ops.append("telephony")
 
         if not active_ops:
-            return arr.astype(np.float32, copy=True)
+            return out
 
-        out = arr.astype(np.float32, copy=True)
         chosen = active_ops[int(gen.integers(0, len(active_ops)))]
         if chosen == "noise":
             snrs = self.noise_cfg.get("snr_db") or [0, 5, 10, 15, 20]

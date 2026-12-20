@@ -8,11 +8,18 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ser.data import AudioBatchCollator, ManifestAudioDataset
+from ser.data import AudioBatchCollator, ManifestAudioDataset, seed_dataloader_worker
 from ser.data.hf_fetcher import resolve_hf_token
 from ser.models import MultiTaskSERConfig, build_multitask_ser_model
 from ser.training.losses import build_multitask_loss, compute_class_weights_from_manifest
-from ser.training.strategy import EarlyStoppingState, cosine_lr_multiplier, quick_epoch_metrics
+from ser.training.strategy import (
+    EarlyStoppingState,
+    compute_corpus_sample_weights,
+    cosine_lr_multiplier,
+    quick_epoch_metrics,
+    staged_cosine_lr_multiplier,
+    tune_logit_prior_tau,
+)
 from ser.utils import create_tracker, set_seed
 
 
@@ -85,8 +92,9 @@ class MultiTaskTrainer:
     def fit(self) -> dict[str, Any]:
         """Run full training + validation loop and return summary dict."""
         try:
+            import numpy as np
             import torch
-            from torch.utils.data import DataLoader, Subset
+            from torch.utils.data import DataLoader, Subset, WeightedRandomSampler
         except ImportError as exc:
             raise ImportError(
                 'Running training requires `torch` and `transformers`. '
@@ -136,6 +144,13 @@ class MultiTaskTrainer:
             is_train=True,
             seed=seed,
         )
+        if train_ds.augmenter is not None and train_ds.augmenter.enabled:
+            print(
+                f"[Augmentation] Train assets: "
+                f"{len(train_ds.augmenter.noise_files)} real noise WAVs, "
+                f"{len(train_ds.augmenter.rir_files)} real RIR WAVs "
+                "(0 = synthetic fallback)"
+            )
         val_ds: Any = ManifestAudioDataset(
             manifest_path=val_csv,
             audio_cfg=audio_cfg,
@@ -151,22 +166,44 @@ class MultiTaskTrainer:
             val_indices = list(range(min(len(val_ds), self.max_samples)))
             train_ds.preload_hf_datasets(train_indices)
             val_ds.preload_hf_datasets(val_indices)
+            active_train_corpora = [train_ds.rows[i].get("corpus", "") for i in train_indices]
             train_ds = Subset(train_ds, train_indices)
             val_ds = Subset(val_ds, val_indices)
         else:
             train_ds.preload_hf_datasets()
             val_ds.preload_hf_datasets()
+            active_train_corpora = [row.get("corpus", "") for row in train_ds.rows]
 
         batch_size = int(train_cfg.get("batch_size", 4))
         num_workers = int(train_cfg.get("num_workers", 2))
+        corpus_balance_power = float(train_cfg.get("corpus_balance_power", 0.5))
+        calibrate_logit_prior = bool(train_cfg.get("calibrate_logit_prior", True))
         collator = AudioBatchCollator(return_tensors="pt")
+        train_generator = torch.Generator()
+        train_generator.manual_seed(seed)
+
+        train_sampler: Any = None
+        if corpus_balance_power > 0.0 and len(set(active_train_corpora)) > 1:
+            sample_w = compute_corpus_sample_weights(
+                active_train_corpora, power=corpus_balance_power
+            )
+            train_sampler = WeightedRandomSampler(
+                weights=torch.as_tensor(sample_w, dtype=torch.double),
+                num_samples=len(sample_w),
+                replacement=True,
+                generator=train_generator,
+            )
+
         train_loader = DataLoader(
             train_ds,
             batch_size=batch_size,
-            shuffle=True,
+            shuffle=(train_sampler is None),
+            sampler=train_sampler,
             num_workers=num_workers,
             collate_fn=collator,
             pin_memory=torch.cuda.is_available(),
+            worker_init_fn=seed_dataloader_worker if num_workers > 0 else None,
+            generator=train_generator,
         )
         val_loader = DataLoader(
             val_ds,
@@ -184,6 +221,7 @@ class MultiTaskTrainer:
             emotion_weights=class_weights,
             emotion_loss=str(loss_cfg.get("emotion_loss", "ce")),
             label_smoothing=float(loss_cfg.get("label_smoothing", 0.05)),
+            lang_label_smoothing=float(loss_cfg.get("lang_label_smoothing", 0.05)),
             focal_gamma=float(loss_cfg.get("focal_gamma", 2.0)),
             lang_loss_weight=float(loss_cfg.get("lang_loss_weight", 0.3)),
         ).to(device)
@@ -210,11 +248,25 @@ class MultiTaskTrainer:
         optimizer = torch.optim.AdamW(param_groups)
         steps_per_epoch = max(1, math.ceil(len(train_loader) / grad_accum))
         total_steps = steps_per_epoch * epochs
-        warmup_steps = int(total_steps * warmup_ratio)
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer,
-            lr_lambda=lambda step: cosine_lr_multiplier(step, warmup_steps, total_steps),
-        )
+        freeze_steps = steps_per_epoch * max(0, min(freeze_epochs, epochs))
+        head_warmup_steps = int(total_steps * warmup_ratio)
+        unfrozen_steps = max(0, total_steps - freeze_steps)
+        backbone_warmup_steps = int(unfrozen_steps * warmup_ratio)
+        lr_lambdas = [
+            (
+                lambda step, fs=freeze_steps, bw=backbone_warmup_steps, ts=total_steps: (
+                    staged_cosine_lr_multiplier(step, fs, bw, ts)
+                )
+            )
+            if grp.get("group_name") == "backbone"
+            else (
+                lambda step, hw=head_warmup_steps, ts=total_steps: cosine_lr_multiplier(
+                    step, hw, ts
+                )
+            )
+            for grp in param_groups
+        ]
+        scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambdas)
 
         early_stop = EarlyStoppingState(
             patience=int(train_cfg.get("early_stopping_patience", 5)),
@@ -224,6 +276,8 @@ class MultiTaskTrainer:
         best_ckpt_path = self.output_dir / "best.pt"
         history_path = self.output_dir / "train_history.json"
         history: list[dict[str, Any]] = []
+        best_calibration: dict[str, Any] | None = None
+        ordered_train_counts = [int(train_counts.get(lbl, 1)) for lbl in emotion_labels]
 
         tracker = create_tracker(self.cfg.get("tracking"), run_name=self.run_name)
         global_step = 0
@@ -299,6 +353,7 @@ class MultiTaskTrainer:
                 model.eval()
                 val_emo_true: list[int] = []
                 val_emo_pred: list[int] = []
+                val_emo_logits_list: list[Any] = []
                 val_lang_true: list[int] = []
                 val_lang_pred: list[int] = []
                 val_loss_sum = 0.0
@@ -328,6 +383,7 @@ class MultiTaskTrainer:
                         val_batches += 1
                         val_emo_true.extend(emo_y.cpu().tolist())
                         val_emo_pred.extend(out["emotion_logits"].argmax(dim=-1).cpu().tolist())
+                        val_emo_logits_list.append(out["emotion_logits"].detach().float().cpu())
                         val_lang_true.extend(lang_y.cpu().tolist())
                         val_lang_pred.extend(out["language_logits"].argmax(dim=-1).cpu().tolist())
 
@@ -339,6 +395,16 @@ class MultiTaskTrainer:
                     num_emotions=len(emotion_labels),
                 )
                 elapsed = time.perf_counter() - epoch_t0
+                bb_lrs = [
+                    float(g["lr"])
+                    for g in optimizer.param_groups
+                    if g.get("group_name") == "backbone"
+                ]
+                hd_lrs = [
+                    float(g["lr"])
+                    for g in optimizer.param_groups
+                    if g.get("group_name") == "head"
+                ]
                 epoch_record = {
                     "epoch": epoch,
                     "backbone_trainable": epoch > freeze_epochs,
@@ -350,7 +416,8 @@ class MultiTaskTrainer:
                     "val_emo_macro_f1": val_metrics["emo_macro_f1"],
                     "val_emo_wa": val_metrics["emo_wa"],
                     "val_lang_acc": val_metrics["lang_acc"],
-                    "lr_head": float(optimizer.param_groups[-1]["lr"]),
+                    "lr_backbone": bb_lrs[0] if bb_lrs else 0.0,
+                    "lr_head": hd_lrs[-1] if hd_lrs else float(optimizer.param_groups[-1]["lr"]),
                     "elapsed_sec": round(elapsed, 2),
                 }
                 history.append(epoch_record)
@@ -370,6 +437,15 @@ class MultiTaskTrainer:
                 )
 
                 if is_best:
+                    if calibrate_logit_prior and val_emo_logits_list:
+                        val_logits_np = torch.cat(val_emo_logits_list, dim=0).numpy()
+                        best_calibration = tune_logit_prior_tau(
+                            val_logits=np.asarray(val_logits_np, dtype=np.float64),
+                            val_true=val_emo_true,
+                            train_counts=ordered_train_counts,
+                        )
+                    else:
+                        best_calibration = None
                     torch.save(
                         {
                             "model_state_dict": model.state_dict(),
@@ -379,6 +455,7 @@ class MultiTaskTrainer:
                             "language_labels": language_labels,
                             "epoch": epoch,
                             "val_metrics": val_metrics,
+                            "emotion_calibration": best_calibration,
                         },
                         best_ckpt_path,
                     )
@@ -398,6 +475,7 @@ class MultiTaskTrainer:
             "run_name": self.run_name,
             "best_epoch": early_stop.best_epoch,
             "best_val_emo_uar": early_stop.best_score,
+            "emotion_calibration": best_calibration,
             "checkpoint_path": str(best_ckpt_path),
             "model_summary": model.model_summary(),
             "class_weights": dict(zip(emotion_labels, class_weights, strict=True)),

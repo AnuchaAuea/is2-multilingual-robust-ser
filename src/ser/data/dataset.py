@@ -15,7 +15,15 @@ from typing import Any
 
 import numpy as np
 
-from ser.audio import AudioPreprocessor, TrainAugmenter, apply_condition, load_wav_mono, to_mono
+from ser.audio import (
+    AudioPreprocessor,
+    TrainAugmenter,
+    apply_condition,
+    load_wav_mono,
+    normalize_zero_mean_unit_var,
+    resolve_split_asset_files,
+    to_mono,
+)
 from ser.data.hf_fetcher import resolve_hf_token
 from ser.data.schema import UtteranceRecord
 
@@ -159,10 +167,29 @@ class ManifestAudioDataset:
         self.language_to_id = {lang: idx for idx, lang in enumerate(language_labels)}
 
         self.preprocessor = AudioPreprocessor.from_config(self.audio_cfg)
+        self.normalize_model_input = bool(self.audio_cfg.get("normalize_model_input", True))
         self.augmenter = TrainAugmenter(self.aug_cfg) if self.is_train else None
+        self._eval_noise_files = (
+            resolve_split_asset_files(
+                self.aug_cfg.get("noise"), split="eval", fallback_key="noise_dir"
+            )
+            if not self.is_train
+            else []
+        )
+        self._eval_rir_files = (
+            resolve_split_asset_files(
+                self.aug_cfg.get("reverb"), split="eval", fallback_key="rir_dir"
+            )
+            if not self.is_train
+            else []
+        )
         self._custom_audio_loader = audio_loader
         self._hf_datasets: dict[tuple[str, str, str], Any] = {}
         self._rng = np.random.default_rng(self.seed)
+
+    def reseed_rng(self, seed: int) -> None:
+        """Re-seed the per-worker NumPy Generator (called by DataLoader worker_init_fn)."""
+        self._rng = np.random.default_rng(int(seed))
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -274,7 +301,16 @@ class ManifestAudioDataset:
                 condition=condition,
                 aug_cfg=self.aug_cfg,
                 seed=cond_seed,
+                noise_files=self._eval_noise_files,
+                rir_files=self._eval_rir_files,
             )
+
+        if self.normalize_model_input:
+            if valid_len < processed.shape[0]:
+                processed = processed.copy()
+                processed[:valid_len] = normalize_zero_mean_unit_var(processed[:valid_len])
+            else:
+                processed = normalize_zero_mean_unit_var(processed)
 
         return {
             "input_values": processed,
@@ -286,6 +322,25 @@ class ManifestAudioDataset:
             "emotion": rec.emotion,
             "condition": condition,
         }
+
+
+def seed_dataloader_worker(worker_id: int) -> None:
+    """Seed Python, NumPy, and ``ManifestAudioDataset`` RNGs uniquely per worker & epoch."""
+    import random
+
+    import torch
+
+    worker_seed = int(torch.initial_seed()) % (2**32)
+    random.seed(worker_seed)
+    np.random.seed(worker_seed)
+    worker_info = torch.utils.data.get_worker_info()
+    if worker_info is None:
+        return
+    ds = worker_info.dataset
+    while hasattr(ds, "dataset"):
+        ds = ds.dataset
+    if hasattr(ds, "reseed_rng"):
+        ds.reseed_rng(worker_seed)
 
 
 class AudioBatchCollator:

@@ -5,7 +5,14 @@ from ser.training.losses import (
     compute_class_weights,
     compute_class_weights_from_manifest,
 )
-from ser.training.strategy import EarlyStoppingState, cosine_lr_multiplier, quick_epoch_metrics
+from ser.training.strategy import (
+    EarlyStoppingState,
+    compute_corpus_sample_weights,
+    cosine_lr_multiplier,
+    quick_epoch_metrics,
+    staged_cosine_lr_multiplier,
+    tune_logit_prior_tau,
+)
 from ser.training.trainer import MultiTaskTrainer
 
 __all__ = [
@@ -14,6 +21,9 @@ __all__ = [
     "build_multitask_loss",
     "compute_class_weights",
     "compute_class_weights_from_manifest",
+    "compute_corpus_sample_weights",
     "cosine_lr_multiplier",
     "quick_epoch_metrics",
+    "staged_cosine_lr_multiplier",
+    "tune_logit_prior_tau",
 ]

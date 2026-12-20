@@ -3,6 +3,7 @@ defaults:
 
 # Shared label harmonization mapping for basis-ai/basis-global-emotions (38 steers -> 4 canonical)
 # Note: intensity_override handles intensity == "neutral" BEFORE steer lookup.
+# Cross-valence ambiguous steers (sarcastic, embarrassed, nostalgic, relieved) are excluded.
 _basis_defaults: &basis_label_map
   calm: neutral
   happy: happy
@@ -12,17 +13,13 @@ _basis_defaults: &basis_label_map
   playful: happy
   grateful: happy
   proud: happy
-  relieved: happy
   sad: sad
   crying: sad
   disappointed: sad
   guilty: sad
-  nostalgic: sad
-  embarrassed: sad
   angry: angry
   frustrated: angry
   disgusted: angry
-  sarcastic: angry
   shouting: angry
 
 _basis_intensity_override: &basis_intensity_override

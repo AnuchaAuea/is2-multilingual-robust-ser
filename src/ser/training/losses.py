@@ -70,6 +70,7 @@ def build_multitask_loss(
     emotion_weights: list[float] | None = None,
     emotion_loss: str = "ce",
     label_smoothing: float = 0.05,
+    lang_label_smoothing: float = 0.0,
     focal_gamma: float = 2.0,
     lang_loss_weight: float = 0.3,
 ) -> Any:
@@ -92,6 +93,7 @@ def build_multitask_loss(
             super().__init__()
             self.emotion_loss_type = emo_loss_type
             self.label_smoothing = float(label_smoothing)
+            self.lang_label_smoothing = float(lang_label_smoothing)
             self.focal_gamma = float(focal_gamma)
             self.lang_loss_weight = float(lang_loss_weight)
             if emotion_weights is not None:
@@ -140,7 +142,11 @@ def build_multitask_loss(
             language_labels: Any,
         ) -> dict[str, Any]:
             emo_loss = self._compute_emotion_loss(emotion_logits, emotion_labels)
-            lang_loss = f_nn.cross_entropy(language_logits, language_labels)
+            lang_loss = f_nn.cross_entropy(
+                language_logits,
+                language_labels,
+                label_smoothing=self.lang_label_smoothing,
+            )
             total = emo_loss + self.lang_loss_weight * lang_loss
             return {
                 "loss": total,

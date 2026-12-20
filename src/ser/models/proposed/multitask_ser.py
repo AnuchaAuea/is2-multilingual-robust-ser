@@ -20,6 +20,10 @@ class MultiTaskSERConfig:
     dropout: float = 0.2
     emo_hidden_dim: int = 256
     lang_hidden_dim: int = 128
+    pooling: str = "attentive_stats"
+    attn_dim: int = 128
+    mask_time_prob: float = 0.05
+    mask_feature_prob: float = 0.05
     use_weighted_layer_sum: bool = True
     freeze_feature_encoder: bool = True
     gradient_checkpointing: bool = True
@@ -41,6 +45,11 @@ class MultiTaskSERConfig:
                 len(languages) if isinstance(languages, list) and languages else 5,
             )
         )
+        pooling = str(model_cfg.get("pooling", cls.pooling)).strip().lower()
+        if pooling not in ("attentive_stats", "mean_std"):
+            raise ValueError(
+                f"Unsupported pooling {pooling!r}; expected 'attentive_stats' or 'mean_std'"
+            )
         return cls(
             backbone=str(model_cfg.get("backbone", cls.backbone)),
             num_emotions=num_emotions,
@@ -48,6 +57,10 @@ class MultiTaskSERConfig:
             dropout=float(model_cfg.get("dropout", cls.dropout)),
             emo_hidden_dim=int(model_cfg.get("emo_hidden_dim", cls.emo_hidden_dim)),
             lang_hidden_dim=int(model_cfg.get("lang_hidden_dim", cls.lang_hidden_dim)),
+            pooling=pooling,
+            attn_dim=int(model_cfg.get("attn_dim", cls.attn_dim)),
+            mask_time_prob=float(model_cfg.get("mask_time_prob", cls.mask_time_prob)),
+            mask_feature_prob=float(model_cfg.get("mask_feature_prob", cls.mask_feature_prob)),
             use_weighted_layer_sum=bool(
                 model_cfg.get("use_weighted_layer_sum", cls.use_weighted_layer_sum)
             ),
@@ -87,6 +100,15 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
             # Disable stochastic layerdrop so hidden_states count stays fixed for weighted sum.
             if hasattr(hf_cfg, "layerdrop"):
                 hf_cfg.layerdrop = 0.0
+            # Enable built-in Wav2Vec2 SpecAugment regularization during training.
+            if hasattr(hf_cfg, "apply_spec_augment"):
+                hf_cfg.apply_spec_augment = (
+                    model_cfg.mask_time_prob > 0.0 or model_cfg.mask_feature_prob > 0.0
+                )
+            if hasattr(hf_cfg, "mask_time_prob"):
+                hf_cfg.mask_time_prob = float(model_cfg.mask_time_prob)
+            if hasattr(hf_cfg, "mask_feature_prob"):
+                hf_cfg.mask_feature_prob = float(model_cfg.mask_feature_prob)
             self.backbone = AutoModel.from_pretrained(model_cfg.backbone, config=hf_cfg)
 
             if model_cfg.freeze_feature_encoder and hasattr(
@@ -106,7 +128,16 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
             else:
                 self.layer_weights = None
 
-            pooled_dim = hidden_size * 2  # masked mean + masked std
+            if model_cfg.pooling == "attentive_stats":
+                self.attn_pool: nn.Module | None = nn.Sequential(
+                    nn.Linear(hidden_size, model_cfg.attn_dim),
+                    nn.Tanh(),
+                    nn.Linear(model_cfg.attn_dim, 1),
+                )
+            else:
+                self.attn_pool = None
+
+            pooled_dim = hidden_size * 2  # (attentive) masked mean + std
             self.emotion_head = nn.Sequential(
                 nn.LayerNorm(pooled_dim),
                 nn.Dropout(model_cfg.dropout),
@@ -163,14 +194,40 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
             groups: list[dict[str, Any]] = []
             if bb_decay:
                 groups.append(
-                    {"params": bb_decay, "lr": lr_backbone, "weight_decay": weight_decay}
+                    {
+                        "params": bb_decay,
+                        "lr": lr_backbone,
+                        "weight_decay": weight_decay,
+                        "group_name": "backbone",
+                    }
                 )
             if bb_no_decay:
-                groups.append({"params": bb_no_decay, "lr": lr_backbone, "weight_decay": 0.0})
+                groups.append(
+                    {
+                        "params": bb_no_decay,
+                        "lr": lr_backbone,
+                        "weight_decay": 0.0,
+                        "group_name": "backbone",
+                    }
+                )
             if hd_decay:
-                groups.append({"params": hd_decay, "lr": lr_head, "weight_decay": weight_decay})
+                groups.append(
+                    {
+                        "params": hd_decay,
+                        "lr": lr_head,
+                        "weight_decay": weight_decay,
+                        "group_name": "head",
+                    }
+                )
             if hd_no_decay:
-                groups.append({"params": hd_no_decay, "lr": lr_head, "weight_decay": 0.0})
+                groups.append(
+                    {
+                        "params": hd_no_decay,
+                        "lr": lr_head,
+                        "weight_decay": 0.0,
+                        "group_name": "head",
+                    }
+                )
             return groups
 
         def _masked_stats_pool(
@@ -178,22 +235,33 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
             hidden_states: Any,
             attention_mask: Any | None,
         ) -> Any:
+            bsz, seq_len, _ = hidden_states.shape
             if attention_mask is None:
-                mean = hidden_states.mean(dim=1)
-                std = hidden_states.std(dim=1, unbiased=False).clamp(min=1e-6)
-                return torch.cat([mean, std], dim=-1)
-
-            seq_len = hidden_states.shape[1]
-            if hasattr(self.backbone, "_get_feature_vector_attention_mask"):
-                feat_mask = self.backbone._get_feature_vector_attention_mask(
-                    seq_len, attention_mask
-                )
-            else:
                 feat_mask = torch.ones(
-                    (hidden_states.shape[0], seq_len),
+                    (bsz, seq_len),
                     dtype=torch.bool,
                     device=hidden_states.device,
                 )
+            elif hasattr(self.backbone, "_get_feature_vector_attention_mask"):
+                feat_mask = self.backbone._get_feature_vector_attention_mask(
+                    seq_len, attention_mask
+                ).to(dtype=torch.bool)
+            else:
+                feat_mask = torch.ones(
+                    (bsz, seq_len),
+                    dtype=torch.bool,
+                    device=hidden_states.device,
+                )
+
+            if self.attn_pool is not None:
+                # Compute masked attention softmax in float32 for fp16 AMP stability
+                scores = self.attn_pool(hidden_states).squeeze(-1).float()
+                scores = scores.masked_fill(~feat_mask, -1e9)
+                alpha = torch.softmax(scores, dim=1).unsqueeze(-1).to(hidden_states.dtype)
+                mean = (hidden_states * alpha).sum(dim=1)
+                var = (((hidden_states - mean.unsqueeze(1)) ** 2) * alpha).sum(dim=1)
+                std = torch.sqrt(var.clamp(min=1e-6))
+                return torch.cat([mean, std], dim=-1)
 
             mask = feat_mask.unsqueeze(-1).to(hidden_states.dtype)
             denom = mask.sum(dim=1).clamp(min=1.0)
