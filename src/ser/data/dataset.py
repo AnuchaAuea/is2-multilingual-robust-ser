@@ -198,13 +198,22 @@ class ManifestAudioDataset:
         key = (dataset_id, config, split)
         if key not in self._hf_datasets:
             try:
+                import os
+
                 from datasets import Audio, load_dataset
+                from datasets.utils.logging import disable_progress_bar
             except ImportError as exc:
                 raise ImportError(
                     "Loading remote Hugging Face audio requires the `datasets` package. "
                     "Install with `pip install -e '.[ml,hf]'`."
                 ) from exc
+            os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+            disable_progress_bar()
             token = resolve_hf_token()
+            print(
+                f"[HF Dataset] Loading {dataset_id} ({config or 'default'}/{split or 'train'})...",
+                flush=True,
+            )
             ds = load_dataset(
                 dataset_id,
                 config or None,
