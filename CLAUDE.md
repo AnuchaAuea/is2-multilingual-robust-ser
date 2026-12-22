@@ -73,4 +73,4 @@ Model comparisons depend on these:
 ## Records
 
 - `session-logs/RESEARCH_STATE.md` is a living summary (≤ 80 lines, edited in place); per-day topic notes sit in `session-logs/YYYY-MM-DD/`. The hook in `.agents/` belongs to Antigravity, not Claude Code.
-- Checkpoints, reports and data are gitignored; thesis-bound tables and figures go to `thesis/tables/` and `thesis/figures/`, captioned with the run name or HF revision.
+- Checkpoints and data are gitignored; model reports and predictions under `experiments/proposed/**/model*/` are tracked. Thesis-bound tables and figures go to `thesis/tables/` and `thesis/figures/`, captioned with the run name or HF revision.

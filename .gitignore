@@ -48,8 +48,14 @@ data/manifests/*
 *.onnx
 experiments/baselines/*
 !experiments/baselines/.gitkeep
-experiments/proposed/*
+# Track model reports only; other files under proposed/ stay ignored
+experiments/proposed/**
+!experiments/proposed/**/
 !experiments/proposed/.gitkeep
+!experiments/proposed/**/model*/train_history.json
+!experiments/proposed/**/model*/eval/eval_report.json
+!experiments/proposed/**/model*/eval/eval_report.md
+!experiments/proposed/**/model*/eval/predictions.csv
 experiments/ablations/*
 !experiments/ablations/.gitkeep
 mlruns/
@@ -87,3 +93,6 @@ Thumbs.db
 
 # Antigravity session summary hook internal state
 session-logs/.state/
+
+# Regenerable graphify cache (contains local paths)
+graphify-out/
