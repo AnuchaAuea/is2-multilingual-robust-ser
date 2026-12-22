@@ -23,7 +23,11 @@ jobs:
       KERNEL_SLUG: ${{ vars.KAGGLE_KERNEL_SLUG || 'is2-train-model1' }}
       ACTION: ${{ inputs.action }}
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch from a SHA-256 repository, so clone with git directly.
+      - name: Check out the repository
+        run: |
+          git clone -q "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git checkout -q "$GITHUB_SHA"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
