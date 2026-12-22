@@ -1,0 +1,72 @@
+name: Kaggle
+
+# Manual only: this repository is public and these jobs hold a Kaggle token.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check = test the token, smoke/robust = run on Kaggle GPU"
+        type: choice
+        options: [check, smoke, robust, status, download]
+        default: check
+
+permissions:
+  contents: read
+
+jobs:
+  kaggle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+      KAGGLE_USERNAME_VAR: ${{ vars.KAGGLE_USERNAME }}
+      KERNEL_SLUG: ${{ vars.KAGGLE_KERNEL_SLUG || 'is2-train-model1' }}
+      ACTION: ${{ inputs.action }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -q "kaggle==2.2.6"
+
+      - name: Check settings
+        run: |
+          test -n "$KAGGLE_API_TOKEN" || { echo "::error::Secret KAGGLE_API_TOKEN is not set"; exit 1; }
+          test -n "$KAGGLE_USERNAME_VAR" || { echo "::error::Variable KAGGLE_USERNAME is not set"; exit 1; }
+
+      - name: Check token
+        if: inputs.action == 'check'
+        run: kaggle kernels list --mine
+
+      - name: Push notebook and start the run
+        if: inputs.action == 'smoke' || inputs.action == 'robust'
+        run: |
+          python scripts/prepare_kaggle_kernel.py --mode "$ACTION" \
+            --owner "$KAGGLE_USERNAME_VAR" --slug "$KERNEL_SLUG" \
+            --commit "$GITHUB_SHA" --output-dir "$RUNNER_TEMP/kernel"
+          kaggle kernels push -p "$RUNNER_TEMP/kernel" | tee "$RUNNER_TEMP/push.log"
+          # The CLI can report a rejected push without a failing exit code.
+          ! grep -qi "error" "$RUNNER_TEMP/push.log"
+
+      - name: Show run status
+        if: inputs.action == 'status'
+        run: kaggle kernels status "$KAGGLE_USERNAME_VAR/$KERNEL_SLUG"
+
+      - name: Download reports
+        if: inputs.action == 'download'
+        run: |
+          kaggle kernels output "$KAGGLE_USERNAME_VAR/$KERNEL_SLUG" \
+            -p reports --page-size 200 \
+            --file-pattern '(eval_report\.(json|md)|predictions\.csv|train_history\.json)$'
+
+      # Reports only: artifacts of a public repository can be downloaded by others.
+      - uses: actions/upload-artifact@v4
+        if: inputs.action == 'download'
+        with:
+          name: kaggle-reports
+          path: |
+            reports/**/eval_report.json
+            reports/**/eval_report.md
+            reports/**/predictions.csv
+            reports/**/train_history.json
+          if-no-files-found: error
