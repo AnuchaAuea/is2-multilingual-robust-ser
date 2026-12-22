@@ -19,8 +19,13 @@
 - **Efficiency:** `316.4M` params (`1,207 MB`), `116.2 ms/clip` (CUDA T4)
 - **Artifacts:** HF Repo `anuchaaue/is2-multilingual-ser-models` (`model1_clean_v2/best.pt` + v1 `model1_clean/best.pt`) · รายงาน v2 ใน `experiments/proposed/model1_v2/model1_clean/` · Notebook `notebooks/notebooke058ecb78f.ipynb`
 
+## แผนการทดลอง (4 แบบ)
+1. Unified Multi-Task (Clean + Robust) · 2. Pipeline: Language ID -> SER รายภาษา · 3. กลุ่มภาษาใกล้เคียง
+4. **เสียง + ข้อความ (NLP)** — ทำในอนาคต (ยังไม่วางแผนเขียนโค้ด) เอกสารออกแบบอนุมัติแล้ว: `docs/superpowers/specs/2026-12-22-model4-text-fusion-design.md` (Whisper -> XLM-R, รวมผลด้วย `α`, เทรนเพิ่ม 1 ตัว)
+
 ## Next Steps
 - [ ] รัน **Model 1 Robust v2 (`model1_robust.yaml`)** บน Kaggle T4 (`RUN_ROBUST = True`) และอัปโหลด `model1_robust_v2/` ขึ้น HF Hub ผ่าน Cell 8
 - [ ] เทียบผล **Model 1 Clean v2 vs Model 1 Robust v2** (ดูการกู้ Lang Acc ใต้ `noise_0db`, `th` ใต้ noise, และผลต่อ `ja`)
 - [ ] ออกแบบและทำ **Model 2 (Pipeline 2 ขั้น: Language ID -> Per-Language SER)** บน Manifest v2 + Real Noise/RIR ชุดเดียวกัน
 - [ ] ออกแบบและทำ **Model 3 (กลุ่มภาษาใกล้เคียงกัน)** บน Test Set ภาษาหลักเดียวกัน
+- [ ] (อนาคต) ทำแบบที่ 4 เสียง + ข้อความ (NLP) ตามเอกสารออกแบบ
