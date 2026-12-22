@@ -32,3 +32,14 @@ def test_modes_never_run_clean_and_pin_the_commit():
         assert "--max-samples 16" in code
     assert "RUN_ROBUST = True" in robust and "upload_file" in robust
     assert "RUN_ROBUST" not in smoke and "upload_file" not in smoke
+
+
+def test_hf_token_is_injected_only_when_given():
+    module = _load()
+    notebook = json.loads((ROOT / module.NOTEBOOK).read_text(encoding="utf-8"))
+
+    without = _code(module.build_notebook(notebook, "smoke", "abc123"))
+    injected = _code(module.build_notebook(notebook, "smoke", "abc123", "hf_dummy"))
+
+    assert module.TOKEN_LOOKUP in without
+    assert 'hf_token = "hf_dummy"' in injected and module.TOKEN_LOOKUP not in injected

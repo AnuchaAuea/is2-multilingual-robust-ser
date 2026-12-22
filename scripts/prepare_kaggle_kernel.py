@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 NOTEBOOK = Path("notebooks/kaggle_train_model1.ipynb")
 MODES = ("smoke", "robust")
+TOKEN_LOOKUP = 'UserSecretsClient().get_secret("HF_TOKEN")'
 
 
 def _source(cell: dict) -> str:
@@ -26,8 +28,12 @@ def _find_one(cells: list[dict], marker: str) -> dict:
     return found[0]
 
 
-def build_notebook(notebook: dict, mode: str, commit: str) -> dict:
-    """Return a copy of the notebook pinned to `commit` that runs only what `mode` needs."""
+def build_notebook(notebook: dict, mode: str, commit: str, hf_token: str = "") -> dict:
+    """Return a copy of the notebook pinned to `commit` that runs only what `mode` needs.
+
+    A non-empty `hf_token` replaces the Kaggle Secrets lookup, which the API cannot set up.
+    It ends up in the source of the pushed notebook, so that notebook must stay private.
+    """
     nb = json.loads(json.dumps(notebook))
     cells = nb["cells"]
 
@@ -40,6 +46,10 @@ def build_notebook(notebook: dict, mode: str, commit: str) -> dict:
     )
     if pinned == _source(setup):
         raise SystemExit("Setup cell no longer has 'os.chdir(repo_dir)'; cannot pin the commit")
+    if hf_token:
+        if TOKEN_LOOKUP not in pinned:
+            raise SystemExit("Setup cell no longer reads HF_TOKEN from Kaggle Secrets")
+        pinned = pinned.replace(TOKEN_LOOKUP, json.dumps(hf_token))
     setup["source"] = pinned
 
     robust = _find_one(cells, "RUN_ROBUST = False")
@@ -104,7 +114,10 @@ def main() -> None:
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "notebook.ipynb").write_text(
-        json.dumps(build_notebook(notebook, args.mode, args.commit), ensure_ascii=False),
+        json.dumps(
+            build_notebook(notebook, args.mode, args.commit, os.environ.get("HF_TOKEN", "")),
+            ensure_ascii=False,
+        ),
         encoding="utf-8",
     )
     (args.output_dir / "kernel-metadata.json").write_text(
