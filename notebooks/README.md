@@ -21,7 +21,9 @@ Workflow `.github/workflows/kaggle.yml` (กดรันเองที่แท
 | Variable | `KAGGLE_USERNAME` | ชื่อผู้ใช้ Kaggle |
 | Variable (ไม่บังคับ) | `KAGGLE_KERNEL_SLUG` | ชื่อ notebook บน Kaggle (ค่าเริ่มต้น `is2-train-model1`) |
 
-notebook บน Kaggle ต้องแนบ Secret `HF_TOKEN` ไว้ (Add-ons → Secrets) ซึ่ง API ตั้งให้ไม่ได้
+**`HF_TOKEN`** เลือกได้สองวิธี
+- เพิ่ม GitHub Secret `HF_TOKEN` (แนะนำ) workflow จะใส่ลงใน notebook ที่ส่งขึ้น Kaggle ค่า token จะอยู่ในซอร์สของ notebook นั้น จึงห้ามเปลี่ยนเป็น public
+- หรือแนบ Secret บน Kaggle เอง (Add-ons → Secrets) เพราะ API ตั้งให้ไม่ได้
 
 | action | ทำอะไร |
 |---|---|

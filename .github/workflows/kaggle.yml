@@ -44,6 +44,9 @@ jobs:
 
       - name: Push notebook and start the run
         if: inputs.action == 'smoke' || inputs.action == 'robust'
+        env:
+          # Optional. Written into the private Kaggle notebook; never into this repository.
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python scripts/prepare_kaggle_kernel.py --mode "$ACTION" \
             --owner "$KAGGLE_USERNAME_VAR" --slug "$KERNEL_SLUG" \
