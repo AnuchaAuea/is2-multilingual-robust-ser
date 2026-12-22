@@ -87,3 +87,6 @@ Thumbs.db
 
 # Antigravity session summary hook internal state
 session-logs/.state/
+
+# Generated graphify output
+graphify-out/
