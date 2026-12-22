@@ -3,6 +3,9 @@
 from ser.data.dataset import (
     AudioBatchCollator,
     ManifestAudioDataset,
+    WindowedDataset,
+    collate_windows,
+    expand_validation_rows,
     read_eval_manifest_rows,
     seed_dataloader_worker,
 )
@@ -27,9 +30,12 @@ __all__ = [
     "MANIFEST_COLUMNS",
     "ManifestAudioDataset",
     "UtteranceRecord",
+    "WindowedDataset",
     "assign_speaker_disjoint_splits",
     "build_summary",
     "cap_neutral_records",
+    "collate_windows",
+    "expand_validation_rows",
     "fetch_corpus_rows",
     "harmonize_corpus_rows",
     "harmonize_row",

@@ -22,6 +22,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional directory to write best.pt and train_history.json.",
     )
     parser.add_argument(
+        "--target-language",
+        default=None,
+        help="Train a Model 2 expert for this language (overrides training.target_language).",
+    )
+    parser.add_argument(
+        "--init-checkpoint",
+        default=None,
+        help="Warm start from a local .pt or repo_id:path/to/best.pt.",
+    )
+    parser.add_argument(
         "--max-samples",
         type=int,
         default=None,
@@ -39,7 +49,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         cfg = load_config(args.config)
-        experiment_cfg = cfg.get("experiment") or {}
+        for section in ("experiment", "training"):
+            cfg[section] = cfg.get(section) or {}
+        experiment_cfg = cfg["experiment"]
+        if args.target_language:
+            cfg["training"]["target_language"] = args.target_language
+            base_name = experiment_cfg.get("name", "model2_ser")
+            experiment_cfg["name"] = f"{base_name}_{args.target_language}"
+        if args.init_checkpoint:
+            cfg["training"]["init_checkpoint"] = args.init_checkpoint
         run_name = str(experiment_cfg.get("name") or "unnamed_run")
         create_tracker(cfg.get("tracking"), run_name=run_name)
     except (FileNotFoundError, ValueError) as exc:
@@ -53,6 +71,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         print(json.dumps(cfg, indent=2, sort_keys=True))
         return 0
+
+    # A config that lists these keys as null (the per-language expert) needs them from the CLI;
+    # training on without them would silently produce a different model.
+    for key in ("target_language", "init_checkpoint"):
+        if key in cfg["training"] and not cfg["training"][key]:
+            print(f"Error: this config requires --{key.replace('_', '-')}", file=sys.stderr)
+            return 1
 
     trainer = MultiTaskTrainer(
         cfg=cfg,
@@ -68,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"Training complete ({summary['run_name']}): "
         f"best_epoch={summary['best_epoch']}, "
-        f"best_val_emo_uar={summary['best_val_emo_uar']:.4f}, "
+        f"best_{summary['monitor']}={summary['best_score']:.4f}, "
         f"checkpoint={summary['checkpoint_path']}"
     )
     return 0

@@ -1,0 +1,17 @@
+# Model 1 architecture trained with the Model 2 recipe. Two jobs:
+#   1. matched control: Model 2 vs this run isolates the pipeline from the recipe
+#   2. warm start for the five Model 2 emotion experts
+# model1_clean.yaml / model1_robust.yaml stay as they are (v2 comparison pair).
+defaults:
+  - model1_robust.yaml
+  - ../augmentation/robust_compose.yaml
+
+experiment:
+  name: model1_robust_v3
+
+training:
+  epochs: 12
+  balance_languages: true
+  # Every val clip is scored clean and once under a random condition (train noise/RIR files).
+  val_conditions: [noise_0db, noise_10db, reverb, telephony_8k]
+  ema_decay: 0.995

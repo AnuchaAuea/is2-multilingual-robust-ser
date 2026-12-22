@@ -157,6 +157,70 @@ def compute_corpus_sample_weights(
     return [w / mean_w for w in raw]
 
 
+def compute_language_sample_weights(
+    rows: Sequence[dict[str, Any]],
+    corpus_power: float = 0.5,
+    target_language: str | None = None,
+    other_language_ratio: float = 0.0,
+    balance_languages: bool = False,
+) -> list[float]:
+    """Per-row sampling probabilities (summing to 1) with an explicit share per language.
+
+    With ``target_language`` the target gets ``1 - other_language_ratio`` of all draws and the
+    other languages split the rest evenly. With ``balance_languages`` every language gets the
+    same share. Inside a language, corpora are weighted by ``(1 / N_corpus)^corpus_power``.
+    """
+    base = compute_corpus_sample_weights([str(r.get("corpus", "")) for r in rows], corpus_power)
+    mass: dict[str, float] = {}
+    for row, weight in zip(rows, base, strict=True):
+        mass[str(row["language"])] = mass.get(str(row["language"]), 0.0) + weight
+
+    if target_language:
+        if target_language not in mass:
+            raise ValueError(f"No training rows for target language {target_language!r}")
+        others = [lang for lang in mass if lang != target_language]
+        ratio = float(other_language_ratio) if others else 0.0
+        share = {lang: ratio / len(others) for lang in others}
+        share[target_language] = 1.0 - ratio
+    elif balance_languages:
+        share = {lang: 1.0 / len(mass) for lang in mass}
+    else:
+        total = sum(mass.values())
+        share = {lang: value / total for lang, value in mass.items()}
+    return [
+        weight * share[str(row["language"])] / mass[str(row["language"])]
+        for row, weight in zip(rows, base, strict=True)
+    ]
+
+
+def expected_label_counts(
+    rows: Sequence[dict[str, Any]], weights: Sequence[float], num_samples: int
+) -> dict[str, int]:
+    """Emotion counts the model is expected to see per epoch under a weighted sampler."""
+    totals: dict[str, float] = {}
+    for row, weight in zip(rows, weights, strict=True):
+        totals[str(row["emotion"])] = totals.get(str(row["emotion"]), 0.0) + float(weight)
+    scale = float(num_samples) / sum(totals.values())
+    return {label: max(1, round(value * scale)) for label, value in totals.items()}
+
+
+def ema_decay_at(step: int, max_decay: float) -> float:
+    """EMA decay with warmup, so early averages do not stay stuck at the initial weights."""
+    return min(float(max_decay), (1.0 + step) / (10.0 + step))
+
+
+def macro_recall(y_true: Sequence[int], y_pred: Sequence[int]) -> float:
+    """Unweighted average recall over the classes present in ``y_true``."""
+    classes = sorted(set(y_true))
+    if not classes:
+        raise ValueError("Cannot compute macro recall on an empty label sequence")
+    recalls = []
+    for c in classes:
+        hits = [yp == c for yt, yp in zip(y_true, y_pred, strict=True) if yt == c]
+        recalls.append(sum(hits) / float(len(hits)))
+    return sum(recalls) / float(len(recalls))
+
+
 def tune_logit_prior_tau(
     val_logits: np.ndarray,
     val_true: Sequence[int],

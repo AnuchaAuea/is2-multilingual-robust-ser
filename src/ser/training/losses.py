@@ -73,6 +73,7 @@ def build_multitask_loss(
     lang_label_smoothing: float = 0.0,
     focal_gamma: float = 2.0,
     lang_loss_weight: float = 0.3,
+    emotion_loss_weight: float = 1.0,
 ) -> Any:
     """Build PyTorch ``MultiTaskSERLoss`` (lazy-imports ``torch``)."""
     try:
@@ -96,6 +97,7 @@ def build_multitask_loss(
             self.lang_label_smoothing = float(lang_label_smoothing)
             self.focal_gamma = float(focal_gamma)
             self.lang_loss_weight = float(lang_loss_weight)
+            self.emotion_loss_weight = float(emotion_loss_weight)
             if emotion_weights is not None:
                 self.register_buffer(
                     "emo_weights",
@@ -147,7 +149,7 @@ def build_multitask_loss(
                 language_labels,
                 label_smoothing=self.lang_label_smoothing,
             )
-            total = emo_loss + self.lang_loss_weight * lang_loss
+            total = self.emotion_loss_weight * emo_loss + self.lang_loss_weight * lang_loss
             return {
                 "loss": total,
                 "emotion_loss": emo_loss.detach(),

@@ -7,6 +7,7 @@
 | ลำดับ | ไฟล์ย่อย | สรุปเนื้อหาสั้น ๆ |
 | :---: | :--- | :--- |
 | 01 | [01_model1-v2-fixes-and-results.md](./01_model1-v2-fixes-and-results.md) | ตรวจวิเคราะห์ปัญหา Model 1 v1 ทั้ง 8 จุด, แก้โค้ด/ข้อมูล/โมเดลเป็น v2 (`64/64 pytest`), และตรวจผล Model 1 Clean v2 (Clean UAR 74.38%, Overall 71.49% บน Noise/RIR จริง) |
+| 02 | [02_model2-pipeline-code.md](./02_model2-pipeline-code.md) | วิเคราะห์ปัญหาจาก v1/v2 และเขียนโค้ด Model 2 (LID + ผู้เชี่ยวชาญ 5 ภาษา) พร้อม notebook ยังไม่ได้เทรน |
 
 ## Next Steps สำหรับวันทำงานถัดไป
 - [ ] รัน **Model 1 Robust v2 (`model1_robust.yaml`)** บน Kaggle T4 (`RUN_ROBUST = True`) และอัปโหลด `model1_robust_v2/` ขึ้น HF Hub ผ่าน Cell 8

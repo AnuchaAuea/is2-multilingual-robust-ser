@@ -27,6 +27,7 @@ class MultiTaskSERConfig:
     use_weighted_layer_sum: bool = True
     freeze_feature_encoder: bool = True
     gradient_checkpointing: bool = True
+    freeze_lower_layers: int = 0
 
     @classmethod
     def from_dict(cls, cfg: dict[str, Any] | None) -> MultiTaskSERConfig:
@@ -69,6 +70,9 @@ class MultiTaskSERConfig:
             ),
             gradient_checkpointing=bool(
                 model_cfg.get("gradient_checkpointing", cls.gradient_checkpointing)
+            ),
+            freeze_lower_layers=int(
+                model_cfg.get("freeze_lower_layers", cls.freeze_lower_layers)
             ),
         )
 
@@ -168,10 +172,38 @@ def build_multitask_ser_model(cfg: MultiTaskSERConfig) -> Any:
                 if self.cfg.gradient_checkpointing and hasattr(
                     self.backbone, "gradient_checkpointing_enable"
                 ):
-                    self.backbone.gradient_checkpointing_enable()
+                    if self.cfg.freeze_lower_layers > 0:
+                        # Reentrant checkpointing drops all gradients when a block's inputs do
+                        # not require grad, which is the case right above a frozen stack.
+                        self.backbone.gradient_checkpointing_enable(
+                            gradient_checkpointing_kwargs={"use_reentrant": False}
+                        )
+                    else:
+                        self.backbone.gradient_checkpointing_enable()
+                self._freeze_lower_layers()
             else:
                 if hasattr(self.backbone, "gradient_checkpointing_disable"):
                     self.backbone.gradient_checkpointing_disable()
+
+        def _freeze_lower_layers(self) -> None:
+            count = int(self.cfg.freeze_lower_layers)
+            if count <= 0:
+                return
+            encoder = self.backbone.encoder
+            if count >= len(encoder.layers):
+                raise ValueError(
+                    f"freeze_lower_layers={count} leaves no trainable layer "
+                    f"(backbone has {len(encoder.layers)})"
+                )
+            for module in (
+                self.backbone.feature_projection,
+                encoder.pos_conv_embed,
+                *encoder.layers[:count],
+            ):
+                for param in module.parameters():
+                    param.requires_grad = False
+            if getattr(self.backbone, "masked_spec_embed", None) is not None:
+                self.backbone.masked_spec_embed.requires_grad = False
 
         def get_parameter_groups(
             self,

@@ -45,6 +45,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Directory to write predictions.csv, eval_report.json, and eval_report.md.",
     )
     parser.add_argument(
+        "--max-windows",
+        type=int,
+        default=1,
+        help="Crops averaged per long clip (1 = center crop only, as in the Model 1 reports).",
+    )
+    parser.add_argument(
         "--max-samples",
         type=int,
         default=None,
@@ -147,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
             manifest_path=args.manifest,
             output_dir=out_dir,
             max_samples=args.max_samples,
+            max_windows=args.max_windows,
         )
     except (ImportError, FileNotFoundError, RuntimeError, ValueError) as exc:
         print(f"Error: {exc}", file=sys.stderr)

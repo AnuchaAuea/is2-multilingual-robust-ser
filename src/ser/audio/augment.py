@@ -405,6 +405,9 @@ class TrainAugmenter:
     def __init__(self, aug_cfg: dict[str, Any] | None = None) -> None:
         self.cfg = aug_cfg or {}
         self.enabled = bool(self.cfg.get("enabled", True))
+        self.mode = str(self.cfg.get("mode", "single")).strip().lower()
+        if self.mode not in ("single", "compose"):
+            raise ValueError(f"augmentation.mode must be 'single' or 'compose', got {self.mode!r}")
         self.apply_prob = float(self.cfg.get("apply_prob", 0.7))
         self.noise_cfg = self.cfg.get("noise") or {}
         self.reverb_cfg = self.cfg.get("reverb") or {}
@@ -416,6 +419,72 @@ class TrainAugmenter:
         self.rir_files = resolve_split_asset_files(
             self.reverb_cfg, split="train", fallback_key="rir_dir"
         )
+
+    def _eq(self, out: np.ndarray, sample_rate: int, gen: np.random.Generator) -> np.ndarray:
+        return apply_channel_eq(
+            out,
+            sample_rate=sample_rate,
+            max_tilt_db=float(self.channel_eq_cfg.get("max_tilt_db", 6.0)),
+            max_bell_db=float(self.channel_eq_cfg.get("max_bell_db", 4.0)),
+            rng=gen,
+        )
+
+    def _noise(
+        self, out: np.ndarray, snr_db: float, sample_rate: int, gen: np.random.Generator
+    ) -> np.ndarray:
+        noise_wav = None
+        if self.noise_files:
+            chosen = self.noise_files[int(gen.integers(0, len(self.noise_files)))]
+            noise_wav = load_wav_mono(chosen, target_sr=sample_rate)
+        return add_noise_snr(out, snr_db=snr_db, noise_waveform=noise_wav, rng=gen)
+
+    def _reverb(self, out: np.ndarray, sample_rate: int, gen: np.random.Generator) -> np.ndarray:
+        rir_wav = None
+        if self.rir_files:
+            chosen = self.rir_files[int(gen.integers(0, len(self.rir_files)))]
+            rir_wav = load_wav_mono(chosen, target_sr=sample_rate)
+        rt60 = float(gen.uniform(0.2, 0.7))
+        return apply_reverb(
+            out, sample_rate=sample_rate, rir_waveform=rir_wav, rt60_sec=rt60, rng=gen
+        )
+
+    def _telephony(
+        self, out: np.ndarray, sample_rate: int, gen: np.random.Generator
+    ) -> np.ndarray:
+        target_sr = int(self.telephony_cfg.get("target_sample_rate", 8000))
+        bp = self.telephony_cfg.get("bandpass_hz") or [300, 3400]
+        codecs = self.telephony_cfg.get("codecs") or ["g711_ulaw"]
+        codec = str(codecs[int(gen.integers(0, len(codecs)))])
+        return apply_telephony(
+            out,
+            sample_rate=sample_rate,
+            target_sr=target_sr,
+            bandpass_hz=(float(bp[0]), float(bp[1])),
+            codec=codec,
+        )
+
+    def _compose(
+        self, out: np.ndarray, sample_rate: int, gen: np.random.Generator
+    ) -> np.ndarray:
+        """Stack effects in physical order: room -> background noise -> microphone -> phone."""
+        if float(gen.random()) < float(self.cfg.get("clean_prob", 0.25)):
+            return out
+
+        def fires(section: dict[str, Any]) -> bool:
+            return bool(section.get("enabled", False)) and float(gen.random()) < float(
+                section.get("prob", 0.5)
+            )
+
+        if fires(self.reverb_cfg):
+            out = self._reverb(out, sample_rate, gen)
+        if fires(self.noise_cfg):
+            low, high = self.noise_cfg.get("snr_range_db") or (0.0, 20.0)
+            out = self._noise(out, float(gen.uniform(float(low), float(high))), sample_rate, gen)
+        if fires(self.channel_eq_cfg):
+            out = self._eq(out, sample_rate, gen)
+        if fires(self.telephony_cfg):
+            out = self._telephony(out, sample_rate, gen)
+        return out
 
     def __call__(
         self,
@@ -430,17 +499,13 @@ class TrainAugmenter:
         gen = rng if rng is not None else np.random.default_rng()
         out = arr.astype(np.float32, copy=True)
 
+        if self.mode == "compose":
+            return self._compose(out, sample_rate, gen)
+
         # Optional microphone/channel EQ randomization (breaks studio/corpus channel shortcuts)
         if bool(self.channel_eq_cfg.get("enabled", False)):
-            eq_prob = float(self.channel_eq_cfg.get("prob", 0.4))
-            if float(gen.random()) <= eq_prob:
-                out = apply_channel_eq(
-                    out,
-                    sample_rate=sample_rate,
-                    max_tilt_db=float(self.channel_eq_cfg.get("max_tilt_db", 6.0)),
-                    max_bell_db=float(self.channel_eq_cfg.get("max_bell_db", 4.0)),
-                    rng=gen,
-                )
+            if float(gen.random()) <= float(self.channel_eq_cfg.get("prob", 0.4)):
+                out = self._eq(out, sample_rate, gen)
 
         if float(gen.random()) > self.apply_prob:
             return out
@@ -460,43 +525,7 @@ class TrainAugmenter:
         if chosen == "noise":
             snrs = self.noise_cfg.get("snr_db") or [0, 5, 10, 15, 20]
             snr_db = float(snrs[int(gen.integers(0, len(snrs)))])
-            noise_wav = (
-                load_wav_mono(
-                    self.noise_files[int(gen.integers(0, len(self.noise_files)))],
-                    target_sr=sample_rate,
-                )
-                if self.noise_files
-                else None
-            )
-            out = add_noise_snr(out, snr_db=snr_db, noise_waveform=noise_wav, rng=gen)
-        elif chosen == "reverb":
-            rir_wav = (
-                load_wav_mono(
-                    self.rir_files[int(gen.integers(0, len(self.rir_files)))],
-                    target_sr=sample_rate,
-                )
-                if self.rir_files
-                else None
-            )
-            rt60 = float(gen.uniform(0.2, 0.7))
-            out = apply_reverb(
-                out,
-                sample_rate=sample_rate,
-                rir_waveform=rir_wav,
-                rt60_sec=rt60,
-                rng=gen,
-            )
-        elif chosen == "telephony":
-            target_sr = int(self.telephony_cfg.get("target_sample_rate", 8000))
-            bp = self.telephony_cfg.get("bandpass_hz") or [300, 3400]
-            codecs = self.telephony_cfg.get("codecs") or ["g711_ulaw"]
-            codec = str(codecs[int(gen.integers(0, len(codecs)))])
-            out = apply_telephony(
-                out,
-                sample_rate=sample_rate,
-                target_sr=target_sr,
-                bandpass_hz=(float(bp[0]), float(bp[1])),
-                codec=codec,
-            )
-
-        return out
+            return self._noise(out, snr_db, sample_rate, gen)
+        if chosen == "reverb":
+            return self._reverb(out, sample_rate, gen)
+        return self._telephony(out, sample_rate, gen)

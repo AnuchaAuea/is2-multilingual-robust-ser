@@ -19,6 +19,7 @@ from ser.audio import (
     AudioPreprocessor,
     TrainAugmenter,
     apply_condition,
+    derive_condition_seed,
     load_wav_mono,
     normalize_zero_mean_unit_var,
     resolve_split_asset_files,
@@ -156,9 +157,16 @@ class ManifestAudioDataset:
         is_train: bool = False,
         seed: int = 42,
         audio_loader: Any = None,
+        rows: list[dict[str, str]] | None = None,
+        condition_assets: str = "eval",
     ) -> None:
+        """``rows`` replaces the CSV contents; ``condition_assets`` picks the noise/RIR split.
+
+        Validation must use ``condition_assets="train"`` so that model selection never hears
+        the noise files reserved for the test conditions.
+        """
         self.manifest_path = Path(manifest_path)
-        self.rows = read_eval_manifest_rows(self.manifest_path)
+        self.rows = list(rows) if rows is not None else read_eval_manifest_rows(manifest_path)
         self.audio_cfg = audio_cfg or {}
         self.aug_cfg = aug_cfg or {}
         self.is_train = bool(is_train)
@@ -169,16 +177,22 @@ class ManifestAudioDataset:
         self.preprocessor = AudioPreprocessor.from_config(self.audio_cfg)
         self.normalize_model_input = bool(self.audio_cfg.get("normalize_model_input", True))
         self.augmenter = TrainAugmenter(self.aug_cfg) if self.is_train else None
+        speed_cfg = self.aug_cfg.get("speed_perturb") or {}
+        self._speed_perturb = (
+            speed_cfg
+            if self.is_train and self.aug_cfg.get("enabled") and speed_cfg.get("enabled")
+            else None
+        )
         self._eval_noise_files = (
             resolve_split_asset_files(
-                self.aug_cfg.get("noise"), split="eval", fallback_key="noise_dir"
+                self.aug_cfg.get("noise"), split=condition_assets, fallback_key="noise_dir"
             )
             if not self.is_train
             else []
         )
         self._eval_rir_files = (
             resolve_split_asset_files(
-                self.aug_cfg.get("reverb"), split="eval", fallback_key="rir_dir"
+                self.aug_cfg.get("reverb"), split=condition_assets, fallback_key="rir_dir"
             )
             if not self.is_train
             else []
@@ -288,6 +302,13 @@ class ManifestAudioDataset:
         rng = self._rng if self.is_train else np.random.default_rng(self.seed + index)
 
         waveform, orig_sr = self._load_raw_audio(row, rng=rng)
+        if self._speed_perturb is not None and float(rng.random()) < float(
+            self._speed_perturb.get("prob", 0.5)
+        ):
+            # Before cropping, so valid_length stays correct. Relabelling the sample rate
+            # changes tempo and pitch together, like Kaldi speed perturbation.
+            low, high = self._speed_perturb.get("range") or (0.95, 1.05)
+            orig_sr = int(round(orig_sr * float(rng.uniform(float(low), float(high)))))
         crop_mode = "random" if self.is_train else "center"
         processed, valid_len = self.preprocessor(
             waveform,
@@ -295,13 +316,42 @@ class ManifestAudioDataset:
             crop_mode=crop_mode,
             rng=rng,
         )
-
-        condition = (row.get("condition") or "clean").strip().lower()
-        if self.is_train and self.augmenter is not None:
+        if self.augmenter is not None:
             processed = self.augmenter(
                 processed, sample_rate=self.preprocessor.sample_rate, rng=rng
             )
-        elif not self.is_train and condition != "clean":
+        return self._finish_item(index, row, rec, processed, valid_len)
+
+    def get_windows(self, index: int, max_windows: int) -> list[dict[str, Any]]:
+        """Return evenly spaced evaluation crops of one row (see ``AudioPreprocessor.windows``).
+
+        Every window reuses the row's corruption seed, so the center window equals
+        ``self[index]`` exactly.
+        """
+        if self.is_train:
+            raise ValueError("get_windows is only defined for evaluation datasets")
+        row = self.rows[index]
+        rec = UtteranceRecord.from_csv_row(row)
+        waveform, orig_sr = self._load_raw_audio(row, rng=np.random.default_rng(self.seed + index))
+        return [
+            {
+                **self._finish_item(index, row, rec, crop, valid),
+                "row_index": index,
+                "is_center": is_center,
+            }
+            for crop, valid, is_center in self.preprocessor.windows(waveform, orig_sr, max_windows)
+        ]
+
+    def _finish_item(
+        self,
+        index: int,
+        row: dict[str, str],
+        rec: UtteranceRecord,
+        processed: np.ndarray,
+        valid_len: int,
+    ) -> dict[str, Any]:
+        condition = (row.get("condition") or "clean").strip().lower()
+        if not self.is_train and condition != "clean":
             cond_seed_raw = (row.get("corruption_seed") or "").strip()
             cond_seed = int(cond_seed_raw) if cond_seed_raw else self.seed + index
             processed = apply_condition(
@@ -350,6 +400,50 @@ def seed_dataloader_worker(worker_id: int) -> None:
         ds = ds.dataset
     if hasattr(ds, "reseed_rng"):
         ds.reseed_rng(worker_seed)
+
+
+def expand_validation_rows(
+    rows: list[dict[str, str]], conditions: list[str], base_seed: int = 42
+) -> list[dict[str, str]]:
+    """Return every row clean, followed by every row under one deterministic condition."""
+    if not conditions:
+        return list(rows)
+    clean = [{**row, "condition": "clean", "corruption_seed": ""} for row in rows]
+    corrupted = []
+    for row in rows:
+        seed = derive_condition_seed(base_seed, row["utterance_id"], "validation")
+        corrupted.append(
+            {
+                **row,
+                "condition": str(conditions[seed % len(conditions)]),
+                "corruption_seed": str(seed),
+            }
+        )
+    return clean + corrupted
+
+
+class WindowedDataset:
+    """Evaluation view yielding a list of windows per row; collate with ``collate_windows``."""
+
+    def __init__(self, base: ManifestAudioDataset, max_windows: int, indices: list[int]) -> None:
+        self.base = base
+        self.max_windows = int(max_windows)
+        self.indices = list(indices)
+
+    def __len__(self) -> int:
+        return len(self.indices)
+
+    def __getitem__(self, position: int) -> list[dict[str, Any]]:
+        return self.base.get_windows(self.indices[position], self.max_windows)
+
+
+def collate_windows(batch: list[list[dict[str, Any]]]) -> dict[str, Any]:
+    """Flatten per-row window lists into one padded tensor batch."""
+    items = [item for windows in batch for item in windows]
+    out = AudioBatchCollator(return_tensors="pt")(items)
+    out["row_indices"] = [item["row_index"] for item in items]
+    out["is_center"] = [item["is_center"] for item in items]
+    return out
 
 
 class AudioBatchCollator:

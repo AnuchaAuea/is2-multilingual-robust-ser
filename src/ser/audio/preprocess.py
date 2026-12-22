@@ -151,6 +151,41 @@ class AudioPreprocessor:
             pad_short=bool(cfg.get("pad_short", False)),
         )
 
+    def _prepare(self, waveform: np.ndarray, orig_sr: int) -> np.ndarray:
+        arr = to_mono(waveform) if self.mono else np.asarray(waveform, dtype=np.float32)
+        arr = resample_waveform(arr, orig_sr=orig_sr, target_sr=self.sample_rate)
+        return normalize_loudness(
+            arr,
+            target_dbfs=self.target_dbfs,
+            peak_limit=self.peak_limit,
+        )
+
+    def windows(
+        self, waveform: np.ndarray, orig_sr: int, max_windows: int = 1
+    ) -> list[tuple[np.ndarray, int, bool]]:
+        """Split a clip into evenly spaced crops as ``(crop, valid_length, is_center)``.
+
+        The number of windows is odd, so the center window always exists and is identical to
+        the ``crop_mode="center"`` output. Clips that fit in one crop return only that crop.
+        """
+        arr = self._prepare(waveform, orig_sr)
+        size = max(1, int(round(self.max_duration_sec * self.sample_rate)))
+        n = arr.shape[0]
+        count = 1 if n <= size else max(3, -(-n // size))
+        count = min(count + (count + 1) % 2, max(1, int(max_windows)))
+        count -= (count + 1) % 2
+        if count == 1:
+            crop, valid = fix_duration(
+                arr, self.sample_rate, self.max_duration_sec, mode="center",
+                pad_short=self.pad_short,
+            )
+            return [(crop, valid, True)]
+        starts = [(n - size) * i // (count - 1) for i in range(count)]
+        return [
+            (arr[s : s + size].astype(np.float32, copy=True), size, i == count // 2)
+            for i, s in enumerate(starts)
+        ]
+
     def __call__(
         self,
         waveform: np.ndarray,
@@ -158,13 +193,7 @@ class AudioPreprocessor:
         crop_mode: str = "center",
         rng: np.random.Generator | None = None,
     ) -> tuple[np.ndarray, int]:
-        arr = to_mono(waveform) if self.mono else np.asarray(waveform, dtype=np.float32)
-        arr = resample_waveform(arr, orig_sr=orig_sr, target_sr=self.sample_rate)
-        arr = normalize_loudness(
-            arr,
-            target_dbfs=self.target_dbfs,
-            peak_limit=self.peak_limit,
-        )
+        arr = self._prepare(waveform, orig_sr)
         return fix_duration(
             arr,
             sample_rate=self.sample_rate,

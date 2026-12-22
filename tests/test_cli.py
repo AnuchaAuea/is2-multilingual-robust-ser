@@ -35,6 +35,7 @@ def test_domain_subpackages_importable(module_name: str) -> None:
         "scripts/build_corrupted_eval.py",
         "scripts/train.py",
         "scripts/evaluate.py",
+        "scripts/evaluate_pipeline.py",
     ],
 )
 def test_all_scripts_help_succeeds(script_rel: str) -> None:

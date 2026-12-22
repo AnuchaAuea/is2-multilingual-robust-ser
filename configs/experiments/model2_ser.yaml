@@ -1,0 +1,29 @@
+# Model 2, stage 2: one emotion expert per language. Requires --target-language and
+# --init-checkpoint, e.g.
+#   scripts/train.py --config configs/experiments/model2_ser.yaml \
+#     --target-language ja --init-checkpoint <model1_robust_v3 best.pt>
+# About 600-1000 clips per language is too little to fine-tune the backbone from scratch, so
+# experts start from the multilingual checkpoint and keep the lower half of it fixed.
+defaults:
+  - model1_robust_v3.yaml
+
+experiment:
+  name: model2_ser
+
+model:
+  freeze_lower_layers: 12
+
+loss:
+  lang_loss_weight: 0.0
+
+training:
+  target_language: null
+  init_checkpoint: null
+  other_language_ratio: 0.25  # replay from the other languages; also softens routing mistakes
+  balance_languages: false
+  epochs: 12
+  freeze_backbone_epochs: 0
+  early_stopping_patience: 4
+  lr_backbone: 1.0e-5
+  lr_head: 5.0e-5
+  ema_decay: 0.99             # an expert epoch is only about 60 optimizer steps

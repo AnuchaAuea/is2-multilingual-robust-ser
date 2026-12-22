@@ -1,0 +1,22 @@
+# Stacked train augmentation: speed -> (crop) -> reverb -> noise -> microphone EQ -> telephony.
+# acoustic_channel.yaml applies one effect at a time; real calls combine them.
+# Eval conditions are unchanged, so reports stay comparable with Model 1.
+defaults:
+  - acoustic_channel.yaml
+
+augmentation:
+  mode: compose
+  clean_prob: 0.25          # share of clips left untouched, protects clean accuracy
+  speed_perturb:
+    enabled: true
+    prob: 0.5
+    range: [0.95, 1.05]     # small on purpose: also shifts pitch, which carries emotion and tone
+  reverb:
+    prob: 0.35
+  noise:
+    prob: 0.55
+    snr_range_db: [-2, 20]  # continuous; slightly below the hardest test condition (0 dB)
+  channel_eq:
+    prob: 0.4
+  telephony:
+    prob: 0.25

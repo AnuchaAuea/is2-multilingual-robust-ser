@@ -1,0 +1,20 @@
+# Model 2, stage 1: spoken language identification.
+# Trained from the pretrained backbone, not from Model 1, whose language head collapsed to one
+# language under noise and reverb.
+defaults:
+  - model1_robust_v3.yaml
+
+experiment:
+  name: model2_lid
+
+loss:
+  emotion_loss_weight: 0.0
+  lang_loss_weight: 1.0
+
+training:
+  epochs: 6
+  freeze_backbone_epochs: 1
+  early_stopping_patience: 2
+  monitor: val_lang_uar
+  corpus_balance_power: 1.0   # equal share per corpus, so no corpus can stand in for a language
+  calibrate_logit_prior: false
